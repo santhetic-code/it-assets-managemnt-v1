@@ -1,8 +1,10 @@
 """State Controller untuk Halaman Audit Log (/audit-log)."""
 
+import asyncio
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import reflex as rx
 
@@ -131,6 +133,13 @@ class AuditState(rx.State):
         if self.kpi_events_30d_raw > self.kpi_events_30d:
             return f"kejadian sama 1 menit digabung ({self.kpi_events_30d_raw} mentah)"
         return "kejadian sama dalam 1 menit digabung"
+
+    @rx.var(cache=True)
+    def kpi_warnings_percent(self) -> int:
+        """Persentase kejadian Peringatan terhadap total kejadian 30 hari (donut hero)."""
+        if self.kpi_events_30d <= 0:
+            return 0
+        return min(100, round((self.kpi_warnings_count / self.kpi_events_30d) * 100))
 
     @rx.var(cache=True)
     def is_export_custom_range(self) -> bool:
@@ -473,17 +482,121 @@ class AuditState(rx.State):
         client_ip, client_ua = extract_client_origin_from_router(self.router)
         api_client.set_client_origin(client_ip, client_ua)
         try:
-            res = await api_client.get_audit_logs(
-                filters=self._build_filters_dict(),
-                page=self.page,
-                page_size=self.page_size,
+            active_filters = self._build_filters_dict()
+            base_filters = {k: v for k, v in active_filters.items() if k != "tingkat"}
+            kpi_filters: dict[str, Any] = {"periode": "30_hari"}
+            if self.hide_login_success:
+                kpi_filters["hide_login_success"] = "true"
+
+            page_res, tabs_res, kpi_res = await asyncio.gather(
+                api_client.get_audit_logs(
+                    filters=active_filters,
+                    page=self.page,
+                    page_size=self.page_size,
+                ),
+                api_client.get_audit_logs(
+                    filters=base_filters,
+                    page=1,
+                    page_size=100,
+                ),
+                api_client.get_audit_logs(
+                    filters=kpi_filters,
+                    page=1,
+                    page_size=100,
+                ),
+                return_exceptions=True,
             )
-            self._apply_response(res)
+
+            if not isinstance(page_res, dict):
+                self.logs = []
+                self.total_items = 0
+                return
+
+            # Hitung ulang tab_counts & KPI dari item GABUNGAN agar satuannya sama dengan daftar
+            merged_res = dict(page_res)
+            if isinstance(tabs_res, dict):
+                grouped_base = list(tabs_res.get("items") or [])
+                merged_res["tab_counts"] = {
+                    "Semua": int(tabs_res.get("total", len(grouped_base))),
+                    "Peringatan": sum(
+                        1
+                        for r in grouped_base
+                        if str(r.get("tingkat") or "") == "Peringatan"
+                    ),
+                    "Penting": sum(
+                        1
+                        for r in grouped_base
+                        if str(r.get("tingkat") or "") == "Penting"
+                    ),
+                    "Info": sum(
+                        1 for r in grouped_base if str(r.get("tingkat") or "") == "Info"
+                    ),
+                }
+
+            if isinstance(kpi_res, dict):
+                grouped_30d = list(kpi_res.get("items") or [])
+                try:
+                    wib_tz: Any = ZoneInfo("Asia/Jakarta")
+                except ZoneInfoNotFoundError:
+                    wib_tz = timezone(timedelta(hours=7))
+                now_wib = datetime.now(UTC).astimezone(wib_tz)
+                bulan_id = (
+                    "",
+                    "Jan",
+                    "Feb",
+                    "Mar",
+                    "Apr",
+                    "Mei",
+                    "Jun",
+                    "Jul",
+                    "Ags",
+                    "Sep",
+                    "Okt",
+                    "Nov",
+                    "Des",
+                )
+                today_wib_label = (
+                    f"{now_wib.day} {bulan_id[now_wib.month]} {now_wib.year}"
+                )
+                reveals_today = sum(
+                    1
+                    for r in grouped_30d
+                    if "reveal" in str(r.get("aksi") or r.get("action") or "").lower()
+                    and str(r.get("hasil") or r.get("status") or "").lower()
+                    in ("berhasil", "sukses")
+                    and str(r.get("tanggal_wib") or "").strip() == today_wib_label
+                )
+                merged_res["kpi"] = {
+                    "events_30d": int(kpi_res.get("total", len(grouped_30d))),
+                    "events_30d_raw": int(kpi_res.get("raw_total", len(grouped_30d))),
+                    "warnings_30d": sum(
+                        1
+                        for r in grouped_30d
+                        if str(r.get("tingkat") or "") == "Peringatan"
+                    ),
+                    "changes_30d": sum(
+                        1
+                        for r in grouped_30d
+                        if str(r.get("tingkat") or "") == "Penting"
+                        or bool(r.get("changes"))
+                    ),
+                    "reveals_today": reveals_today,
+                }
+
+            self._apply_response(merged_res)
         except Exception:
             self.logs = []
             self.total_items = 0
         finally:
             self.is_loading = False
+
+    @rx.event
+    def filter_credential_reveals(self) -> Any:
+        """Klik kartu KPI 'Password Dibuka Hari Ini' untuk langsung memfilter modul Kredensial."""
+        self.severity_tab = "Semua"
+        self.module_filter = "Kredensial"
+        self.period_filter = "Hari ini"
+        return self._refresh_after_filter_change()
 
     def _refresh_after_filter_change(self) -> Any:
         self.page = 1
@@ -514,7 +627,7 @@ class AuditState(rx.State):
 
     @rx.event
     def set_module_filter(self, val: str) -> Any:
-        clean = "" if val in ("Semua", "Semua modul") else val
+        clean = "" if val in ("", "Semua", "Semua modul") else val
         if self.module_filter == clean:
             return None
         self.module_filter = clean
@@ -522,7 +635,7 @@ class AuditState(rx.State):
 
     @rx.event
     def set_actor_filter(self, val: str) -> Any:
-        clean = "" if val in ("Semua", "Semua pelaku") else val
+        clean = "" if val in ("", "Semua", "Semua pelaku") else val
         if self.actor_filter == clean:
             return None
         self.actor_filter = clean
@@ -530,7 +643,7 @@ class AuditState(rx.State):
 
     @rx.event
     def set_period_filter(self, val: str) -> Any:
-        clean = "" if val in ("Semua", "Semua periode") else val
+        clean = "" if val in ("", "Semua", "Semua periode") else val
         if self.period_filter == clean:
             return None
         self.period_filter = clean

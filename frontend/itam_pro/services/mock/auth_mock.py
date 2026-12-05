@@ -86,6 +86,7 @@ MOCK_ACTIVE_SESSIONS: dict[str, list[dict[str, Any]]] = {
             "ip_address": "192.168.1.111",
             "last_active": "aktif sekarang",
             "is_current": True,
+            "is_sample": False,
         },
         {
             "id": "SES-ADMIN-02",
@@ -93,6 +94,7 @@ MOCK_ACTIVE_SESSIONS: dict[str, list[dict[str, Any]]] = {
             "ip_address": "10.20.5.19",
             "last_active": "aktif 2 jam lalu",
             "is_current": False,
+            "is_sample": True,
         },
     ],
     "member": [
@@ -102,6 +104,7 @@ MOCK_ACTIVE_SESSIONS: dict[str, list[dict[str, Any]]] = {
             "ip_address": "10.20.5.41",
             "last_active": "aktif sekarang",
             "is_current": True,
+            "is_sample": False,
         }
     ],
     "viewer": [
@@ -111,6 +114,7 @@ MOCK_ACTIVE_SESSIONS: dict[str, list[dict[str, Any]]] = {
             "ip_address": "10.20.5.52",
             "last_active": "aktif sekarang",
             "is_current": True,
+            "is_sample": False,
         }
     ],
 }
@@ -121,7 +125,9 @@ def get_mock_active_sessions(username: str) -> list[dict[str, Any]]:
     uname = username.strip().lower()
     sessions = MOCK_ACTIVE_SESSIONS.get(uname)
     if sessions:
-        return [dict(s) for s in sessions]
+        return [
+            {**dict(s), "is_sample": bool(s.get("is_sample", False))} for s in sessions
+        ]
     return [
         {
             "id": f"SES-{uname.upper()}-01",
@@ -129,6 +135,7 @@ def get_mock_active_sessions(username: str) -> list[dict[str, Any]]:
             "ip_address": "127.0.0.1",
             "last_active": "aktif sekarang",
             "is_current": True,
+            "is_sample": False,
         }
     ]
 

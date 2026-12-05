@@ -7,15 +7,20 @@ import reflex as rx
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables import (
     ColumnDef,
-    FilterDropdownConfig,
     reusable_data_table,
-    table_filter_bar,
     table_pagination,
 )
-from itam_pro.components.ui.badge import app_badge, connector_chip
-from itam_pro.components.ui.button import action_primary_button, secondary_button
-from itam_pro.components.ui.stat_card import stat_card
-from itam_pro.components.ui.tabs import TabItemConfig, app_tabs
+from itam_pro.components.ui import (
+    action_primary_button,
+    app_badge,
+    connector_chip,
+    hero_stat_card,
+    page_header,
+    pill_filter_bar,
+    secondary_button,
+    stat_card,
+    tab_bar,
+)
 from itam_pro.states.audit_state import AuditState
 from itam_pro.states.auth_state import AuthState
 from itam_pro.styles import (
@@ -263,7 +268,7 @@ def _extra_filter_controls() -> rx.Component:
             on_click=AuditState.toggle_hide_login_success,
             style=rx.Style(
                 {
-                    "height": Size.FILTER_CONTROL_H,
+                    "height": "36px",
                     "padding": "0 14px",
                     "background_color": rx.cond(
                         AuditState.hide_login_success, Color.INFO_BG, Color.SURFACE
@@ -273,7 +278,7 @@ def _extra_filter_controls() -> rx.Component:
                         f"1px solid {Color.BLUE_BORDER}",
                         f"1px solid {Color.INPUT_BORDER}",
                     ),
-                    "border_radius": Radius.CONTROL,
+                    "border_radius": Radius.PILL,
                     "font_family": FONT_FAMILY,
                     "cursor": "pointer",
                     "display": "inline-flex",
@@ -302,33 +307,63 @@ _TWO_COL_LAYOUT_STYLE = rx.Style(
 
 
 def _audit_kpi_row() -> rx.Component:
-    """4 Kartu KPI Audit Log (kartu pertama Color.BRAND)."""
-    return rx.grid(
-        stat_card(
-            "KEJADIAN (30 HARI)",
-            AuditState.kpi_events_30d,
-            note=AuditState.kpi_events_note,
-            primary=True,
+    """4 Kartu KPI Audit Log: Hero Kejadian 30 hari (donut % peringatan) + 3 kartu putih."""
+    return rx.box(
+        hero_stat_card(
+            icon="box",
+            label="KEJADIAN (30 HARI)",
+            value=AuditState.kpi_events_30d,
+            subtext=AuditState.kpi_events_note,
+            percent=AuditState.kpi_warnings_percent,
+            percent_caption="peringatan",
+            link_text="Lihat detail →",
+            on_click=AuditState.set_severity_tab("Semua"),
+            is_active=AuditState.severity_tab == "Semua",
+            glow_ring=True,
         ),
         stat_card(
-            "PERINGATAN",
-            AuditState.kpi_warnings_count,
-            value_tone="danger",
-            note="login gagal terdeteksi",
+            icon="circle-check",
+            tone="purple",
+            label="PERINGATAN",
+            value=AuditState.kpi_warnings_count,
+            value_tone=rx.cond(AuditState.kpi_warnings_count > 0, "danger", "default"),
+            subtext="login gagal terdeteksi",
+            link_text="Lihat detail →",
+            is_active=AuditState.severity_tab == "Peringatan",
+            on_click=AuditState.set_severity_tab("Peringatan"),
         ),
         stat_card(
-            "PERUBAHAN DATA",
-            AuditState.kpi_changes_count,
-            note="kejadian penting",
+            icon="clock",
+            tone="success",
+            label="PERUBAHAN DATA",
+            value=AuditState.kpi_changes_count,
+            subtext="kejadian penting",
+            link_text="Lihat detail →",
+            is_active=AuditState.severity_tab == "Penting",
+            on_click=AuditState.set_severity_tab("Penting"),
         ),
         stat_card(
-            "PASSWORD DIBUKA HARI INI",
-            AuditState.kpi_reveals_today,
-            note="akses Credential Manager",
+            icon="shield",
+            tone="warning",
+            label="PASSWORD DIBUKA HARI INI",
+            value=AuditState.kpi_reveals_today,
+            subtext="akses Credential Manager",
+            link_text="Lihat detail →",
+            on_click=AuditState.filter_credential_reveals,
         ),
-        columns=rx.breakpoints(initial="1", sm="2", lg="4"),
-        spacing="4",
-        width="100%",
+        style=rx.Style(
+            {
+                "width": "100%",
+                "display": "grid",
+                "grid_template_columns": "1.35fr 1fr 1fr 1fr",
+                "gap": Space.S4,
+                "align_items": "stretch",
+                "@media (max-width: 1150px)": {
+                    "grid_template_columns": "repeat(2, minmax(0, 1fr))",
+                },
+                "@media (max-width: 599px)": {"grid_template_columns": "1fr"},
+            }
+        ),
     )
 
 
@@ -595,7 +630,8 @@ def _audit_detail_panel() -> rx.Component:
                 "width": "100%",
                 "background_color": Color.SURFACE,
                 "border": f"1px solid {Color.BORDER}",
-                "border_radius": Radius.CARD,
+                "border_radius": Radius.KPI_CARD,
+                "box_shadow": Shadow.TABLE_CARD,
                 "padding": Space.S5,
                 "position": "sticky",
                 "top": "84px",
@@ -820,94 +856,78 @@ def _integrity_modal() -> rx.Component:
 
 
 def audit_view_page() -> rx.Component:
-    severity_tabs: list[TabItemConfig] = [
+    severity_tabs = [
         {"key": "Semua", "label": "Semua", "count": AuditState.tab_counts["Semua"]},
-        {"key": "Peringatan", "label": "Peringatan", "count": AuditState.tab_counts["Peringatan"]},
-        {"key": "Penting", "label": "Penting", "count": AuditState.tab_counts["Penting"]},
+        {
+            "key": "Peringatan",
+            "label": "Peringatan",
+            "count": AuditState.tab_counts["Peringatan"],
+        },
+        {
+            "key": "Penting",
+            "label": "Penting",
+            "count": AuditState.tab_counts["Penting"],
+        },
         {"key": "Info", "label": "Info", "count": AuditState.tab_counts["Info"]},
     ]
 
-    dropdowns: list[FilterDropdownConfig] = [
-        {
-            "label": "Semua modul",
-            "value": AuditState.module_filter,
-            "options": AuditState.module_options,
-            "on_change": AuditState.set_module_filter,
-        },
-        {
-            "label": "Semua pelaku",
-            "value": AuditState.actor_filter,
-            "options": AuditState.actor_options,
-            "on_change": AuditState.set_actor_filter,
-        },
-        {
-            "label": "Semua periode",
-            "value": AuditState.period_filter,
-            "options": AuditState.period_options,
-            "on_change": AuditState.set_period_filter,
-        },
-    ]
-
-    header_row = rx.box(
-        rx.vstack(
-            rx.hstack(
-                rx.heading(
-                    "Audit Log",
-                    font_size=FontSize.TITLE,
-                    font_weight=FontWeight.EXTRABOLD,
-                    color=Color.TEXT,
-                    line_height="1.2",
-                ),
-                app_badge(label="Hanya Administrator", variant="neutral"),
-                spacing="3",
-                align="center",
-                wrap="wrap",
-            ),
-            rx.text(
-                "Rekam jejak perubahan data, autentikasi, dan akses kredensial. "
-                "Hanya-baca: tidak dapat diubah atau dihapus.",
-                font_size=FontSize.BASE,
-                color=Color.MUTED,
-            ),
-            spacing="1",
-            align="start",
+    header_row = page_header(
+        icon="file-text",
+        title="Audit Log",
+        badge=app_badge(label="Hanya Administrator", variant="neutral"),
+        subtitle=(
+            "Rekam jejak perubahan data, autentikasi, dan akses kredensial. "
+            "Hanya-baca: tidak dapat diubah atau dihapus."
         ),
-        rx.hstack(
+        actions=[
             secondary_button("Export CSV", on_click=AuditState.open_export_modal),
             action_primary_button(
                 "Verifikasi Integritas",
                 on_click=AuditState.open_integrity_modal,
             ),
-            spacing="2",
-            align="center",
-            wrap="wrap",
-        ),
-        style=rx.Style(
-            {
-                "width": "100%",
-                "display": "flex",
-                "align_items": "flex-start",
-                "justify_content": "space-between",
-                "flex_wrap": "wrap",
-                "gap": Space.S4,
-            }
-        ),
+        ],
     )
 
     table_card = rx.box(
-        app_tabs(
-            tabs=severity_tabs,
-            active_tab=AuditState.severity_tab,
+        tab_bar(
+            tabs_with_count=severity_tabs,
+            active=AuditState.severity_tab,
             on_change=AuditState.set_severity_tab,
         ),
-        table_filter_bar(
+        pill_filter_bar(
+            search_placeholder="Cari pelaku, aksi, target...",
             search_value=AuditState.search_query,
             on_search_change=AuditState.set_search_query,
-            search_placeholder="Cari pelaku, aksi, target...",
-            dropdowns=dropdowns,
+            search_width="210px",
+            selects=[
+                {
+                    "placeholder": "Semua modul",
+                    "options": AuditState.module_options,
+                    "value": AuditState.module_filter,
+                    "on_change": AuditState.set_module_filter,
+                },
+                {
+                    "placeholder": "Semua pelaku",
+                    "options": AuditState.actor_options,
+                    "value": AuditState.actor_filter,
+                    "on_change": AuditState.set_actor_filter,
+                },
+                {
+                    "placeholder": "Semua periode",
+                    "options": AuditState.period_options,
+                    "value": AuditState.period_filter,
+                    "on_change": AuditState.set_period_filter,
+                },
+            ],
             extra_controls=_extra_filter_controls(),
             on_reset=AuditState.reset_filters,
-            result_count_text=AuditState.result_count_label,
+            right_slot=rx.text(
+                AuditState.result_count_label,
+                font_size=FontSize.SM,
+                font_weight=FontWeight.BOLD,
+                color=Color.MUTED,
+                white_space="nowrap",
+            ),
         ),
         reusable_data_table(
             columns=AUDIT_COLUMNS,
@@ -947,7 +967,8 @@ def audit_view_page() -> rx.Component:
                 "width": "100%",
                 "background_color": Color.SURFACE,
                 "border": f"1px solid {Color.BORDER}",
-                "border_radius": Radius.CARD,
+                "border_radius": Radius.KPI_CARD,
+                "box_shadow": Shadow.TABLE_CARD,
                 "overflow": "hidden",
             }
         ),

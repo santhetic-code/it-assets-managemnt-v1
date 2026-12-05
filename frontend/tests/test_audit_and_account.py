@@ -261,3 +261,28 @@ def test_account_live_password_rules_and_last_admin_guard():
         MOCK_USERS.update(snap_users)
         MOCK_ACTIVE_SESSIONS.clear()
         MOCK_ACTIVE_SESSIONS.update(snap_sessions)
+
+
+def test_audit_kpi_percent_and_account_sample_session_badge():
+    """Uji donut % peringatan Audit Log & penanda 'Contoh' sesi mock di Pengaturan Akun."""
+    from itam_pro.services.mock.auth_mock import get_mock_active_sessions
+
+    audit_st = AuditState()
+    audit_st.kpi_events_30d = 51
+    audit_st.kpi_warnings_count = 2
+    assert audit_st.kpi_warnings_percent == 4
+
+    audit_st.kpi_events_30d = 0
+    assert audit_st.kpi_warnings_percent == 0
+
+    sessions = get_mock_active_sessions("admin")
+    ff = next((s for s in sessions if "Firefox" in s["device"]), None)
+    assert ff is not None
+    assert ff["is_sample"] is True
+    assert ff["is_current"] is False
+
+    acc_comp = account_settings_page()
+    rendered = str(acc_comp.render())
+    assert "Pengaturan Akun" in rendered
+    assert "Contoh" in rendered
+

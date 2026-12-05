@@ -152,18 +152,41 @@ class AccountState(rx.State):
     def has_recent_account_activities(self) -> bool:
         return len(self.recent_account_activities) > 0
 
+    @rx.var(cache=True)
+    def users_count(self) -> int:
+        return len(self.users_list)
+
     # --- HELPERS & LIFECYCLE ---
 
-    def _refresh_sessions_and_activities(self, username: str) -> None:
-        """Muat sesi aktif (mock) dan 3 aktivitas akun terbaru dari Audit Log."""
-        # TODO(backend): ganti dengan endpoint sesi aktif & audit log user saat tersedia.
+    async def _refresh_sessions_and_activities(self, username: str) -> None:
+        """Muat sesi aktif (mock berlabel Contoh) dan 3 aktivitas akun terbaru dari Audit Log."""
+        # TODO(backend): ganti dengan endpoint GET /api/v1/auth/sessions saat tersedia.
         self.active_sessions = get_mock_active_sessions(username)
 
-        res = query_audit_logs(
-            filters={"pelaku": username, "hide_login_success": "false", "group": "false"},
-            page=1,
-            page_size=3,
-        )
+        if USE_MOCK:
+            res = query_audit_logs(
+                filters={
+                    "pelaku": username,
+                    "hide_login_success": "false",
+                    "group": "false",
+                },
+                page=1,
+                page_size=3,
+            )
+        else:
+            try:
+                res = await api_client.get_audit_logs(
+                    filters={
+                        "pelaku": username,
+                        "hide_login_success": "false",
+                        "group": "false",
+                    },
+                    page=1,
+                    page_size=3,
+                )
+            except Exception:
+                res = {"items": []}
+
         items = res.get("items", [])
         activities: list[dict[str, str]] = []
         last_login = ""
@@ -206,7 +229,7 @@ class AccountState(rx.State):
         self.pwd_error = ""
         self.session_msg = ""
         self.user_action_msg = ""
-        self._refresh_sessions_and_activities(uname)
+        await self._refresh_sessions_and_activities(uname)
         await self._refresh_users()
 
     async def _refresh_users(self) -> None:
@@ -338,7 +361,7 @@ class AccountState(rx.State):
             self.session_msg = f"{removed} sesi lain berhasil dikeluarkan."
         else:
             self.session_msg = "Tidak ada sesi lain yang aktif."
-        self._refresh_sessions_and_activities(uname)
+        await self._refresh_sessions_and_activities(uname)
 
     @rx.event
     def open_add_user_modal(self) -> None:
@@ -432,7 +455,7 @@ class AccountState(rx.State):
 
         self.pwd_error = ""
         self.pwd_msg = "Password berhasil diperbarui."
-        self._refresh_sessions_and_activities(uname)
+        await self._refresh_sessions_and_activities(uname)
 
     @rx.event
     def set_new_user_fullname(self, val: str) -> None:

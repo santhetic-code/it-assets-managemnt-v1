@@ -6,9 +6,13 @@ import reflex as rx
 
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables import ColumnDef, reusable_data_table
-from itam_pro.components.ui.badge import app_badge
-from itam_pro.components.ui.button import action_primary_button, secondary_button
-from itam_pro.components.ui.tabs import app_tabs
+from itam_pro.components.ui import (
+    action_primary_button,
+    app_badge,
+    page_header,
+    secondary_button,
+    tab_bar,
+)
 from itam_pro.states.account_state import AccountState
 from itam_pro.states.auth_state import AuthState
 from itam_pro.styles import (
@@ -45,7 +49,8 @@ _CARD_STYLE = rx.Style(
     {
         "background_color": Color.SURFACE,
         "border": f"1px solid {Color.BORDER}",
-        "border_radius": Radius.CARD,
+        "border_radius": Radius.KPI_CARD,
+        "box_shadow": Shadow.TABLE_CARD,
         "padding": Space.S6,
         "width": "100%",
     }
@@ -244,8 +249,14 @@ def _session_item_row(sess: dict[str, Any]) -> rx.Component:
                     app_badge(label="Sesi ini", variant="success"),
                     rx.fragment(),
                 ),
+                rx.cond(
+                    sess["is_sample"],
+                    app_badge(label="Contoh", variant="warning"),
+                    rx.fragment(),
+                ),
                 spacing="2",
                 align="center",
+                wrap="wrap",
             ),
             rx.text(
                 f"IP {sess['ip_address']} · {sess['last_active']}",
@@ -612,21 +623,29 @@ def _akun_saya_tab() -> rx.Component:
                 style=rx.Style(
                     {
                         "height": Size.BUTTON_MD_H,
-                        "padding": "0 18px",
-                        "background_color": rx.cond(
-                            AccountState.can_submit_password, Color.ACCENT, Color.SLATE_200
+                        "padding": "0 20px",
+                        "background": rx.cond(
+                            AccountState.can_submit_password,
+                            Color.GRADIENT_PRIMARY,
+                            Color.SLATE_200,
                         ),
                         "color": rx.cond(
                             AccountState.can_submit_password, Color.WHITE, Color.MUTED
                         ),
                         "border": "none",
-                        "border_radius": Radius.CONTROL,
+                        "border_radius": Radius.BTN,
+                        "box_shadow": rx.cond(
+                            AccountState.can_submit_password,
+                            Shadow.PRIMARY_BTN,
+                            Shadow.NONE,
+                        ),
                         "font_family": FONT_FAMILY,
                         "font_size": FontSize.SM,
                         "font_weight": FontWeight.BOLD,
                         "cursor": rx.cond(
                             AccountState.can_submit_password, "pointer", "not-allowed"
                         ),
+                        "transition": "all 0.15s ease",
                     }
                 ),
             ),
@@ -866,7 +885,8 @@ def _manajemen_pengguna_tab() -> rx.Component:
                 {
                     "background_color": Color.SURFACE,
                     "border": f"1px solid {Color.BORDER}",
-                    "border_radius": Radius.CARD,
+                    "border_radius": Radius.KPI_CARD,
+                    "box_shadow": Shadow.TABLE_CARD,
                     "overflow": "hidden",
                 }
             ),
@@ -880,36 +900,31 @@ def _manajemen_pengguna_tab() -> rx.Component:
 def account_settings_page() -> rx.Component:
     return base_layout(
         content=rx.vstack(
-            rx.vstack(
-                rx.heading(
-                    "Pengaturan Akun",
-                    font_size=FontSize.TITLE,
-                    font_weight=FontWeight.EXTRABOLD,
-                    color=Color.TEXT,
-                ),
-                rx.text(
-                    "Kelola profil pribadi, keamanan login, dan sesi aktif Anda.",
-                    font_size=FontSize.BASE,
-                    color=Color.MUTED,
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
+            page_header(
+                icon="user",
+                title="Pengaturan Akun",
+                subtitle="Kelola profil pribadi, keamanan login, dan sesi aktif Anda.",
             ),
             rx.cond(
                 AuthState.is_admin,
-                app_tabs(
-                    items=[
-                        {"label": "Akun Saya", "value": "akun"},
-                        {"label": "Manajemen Pengguna", "value": "pengguna"},
+                tab_bar(
+                    tabs_with_count=[
+                        {"key": "akun", "label": "Akun Saya"},
+                        {
+                            "key": "pengguna",
+                            "label": "Manajemen Pengguna",
+                            "count": AccountState.users_count,
+                        },
                     ],
-                    active_value=AccountState.active_tab,
+                    active=AccountState.active_tab,
                     on_change=AccountState.set_tab,
+                    card_container=True,
                 ),
-                app_tabs(
-                    items=[{"label": "Akun Saya", "value": "akun"}],
-                    active_value="akun",
+                tab_bar(
+                    tabs_with_count=[{"key": "akun", "label": "Akun Saya"}],
+                    active="akun",
                     on_change=AccountState.set_tab,
+                    card_container=True,
                 ),
             ),
             rx.cond(

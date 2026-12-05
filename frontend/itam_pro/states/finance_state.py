@@ -666,15 +666,30 @@ class FinanceState(rx.State):
             self._update_tab_counts_from_res(res)
             return
 
-        # Mode live backend: ambil daftar pembelian, normalisasi, lalu filter & paginasi akurat
-        res = await api_client.get_purchases(
-            {"search": self.search_query.strip()} if self.search_query.strip() else {},
-            page=1,
-            page_size=200,
+        # Mode live backend: ambil daftar pembelian (page_size<=100 sesuai batas FastAPI),
+        # normalisasi, lalu filter & paginasi akurat
+        search_params = (
+            {"search": self.search_query.strip()} if self.search_query.strip() else {}
         )
+        res = await api_client.get_purchases(
+            search_params,
+            page=1,
+            page_size=100,
+        )
+        raw_items = list(res.get("items") or [])
+        total_backend = _parse_int_safe(res.get("total", len(raw_items)))
+        if total_backend > len(raw_items):
+            extra_pages = math.ceil(total_backend / 100)
+            for p_num in range(2, min(extra_pages + 1, 6)):
+                more_res = await api_client.get_purchases(
+                    search_params,
+                    page=p_num,
+                    page_size=100,
+                )
+                raw_items.extend(more_res.get("items") or [])
         all_norm = [
             _normalize_purchase_item(it, idx)
-            for idx, it in enumerate(res.get("items") or [], start=1)
+            for idx, it in enumerate(raw_items, start=1)
         ]
 
         min_date: date | None = None

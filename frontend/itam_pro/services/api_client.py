@@ -2034,7 +2034,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "pembelian",
             "page": page,
-            "page_size": page_size,
+            "page_size": min(max(1, int(page_size)), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2073,7 +2073,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "invoice",
             "page": page,
-            "page_size": page_size,
+            "page_size": min(max(1, int(page_size)), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2090,7 +2090,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "tagihan berulang",
             "page": page,
-            "page_size": page_size,
+            "page_size": min(max(1, int(page_size)), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2497,7 +2497,11 @@ class APIClient:
         }
         if self.use_mock:
             return query_audit_logs(clean_filters, page=page, page_size=page_size)
-        params: dict[str, Any] = {"page": page, "page_size": page_size, **clean_filters}
+        params: dict[str, Any] = {
+            "page": page,
+            "page_size": min(max(1, int(page_size)), 100),
+            **clean_filters,
+        }
         try:
             res = await self.request("GET", "/api/v1/audit-logs", params=params)
             return res if isinstance(res, dict) else {"items": res}

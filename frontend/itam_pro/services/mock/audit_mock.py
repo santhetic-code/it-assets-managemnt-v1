@@ -643,9 +643,19 @@ def query_audit_logs(
         display_items = grouped_base
         raw_filtered_count = len(base_filtered)
 
-    # KPI 30 hari & akses kredensial hari ini (dihitung dari data gabungan)
+    # KPI 30 hari & akses kredensial hari ini (dihitung dari data gabungan dengan satuan sama)
     cutoff_30d = datetime.now(UTC) - timedelta(days=30)
-    raw_30d = [r for r in enriched_all if _parse_utc(r["timestamp"]) >= cutoff_30d]
+    raw_30d = [
+        r
+        for r in enriched_all
+        if _parse_utc(r["timestamp"]) >= cutoff_30d
+        and not (
+            hide_login
+            and _normalize_action_key(r["aksi"])
+            in ("user_login", "login", "login_berhasil")
+            and r["hasil"] == "Berhasil"
+        )
+    ]
     grouped_30d = group_mock_audit_events(raw_30d, window_seconds=60)
     today_date_wib = now_wib.date()
     reveals_today = sum(
