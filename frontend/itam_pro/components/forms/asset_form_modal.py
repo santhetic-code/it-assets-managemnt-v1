@@ -159,15 +159,16 @@ def _select_input(
     )
 
 
-def _connector_checkbox_chip(port: Any) -> rx.Component:
-    form_konektivitas: Any = AssetState.form_konektivitas
-    is_checked = form_konektivitas.contains(port)
+def _dynamic_multiselect_chip(key: str, opt: str) -> rx.Component:
+    """Render satu opsi checkbox untuk field tipe multiselect."""
+    # Casting to list agar methode contains Reflex tidak error saat compile
+    is_checked = AssetState.form_attributes[key].to(list).contains(opt)
     return rx.el.label(
         rx.hstack(
             rx.el.input(
                 type="checkbox",
                 checked=is_checked,
-                on_change=AssetState.toggle_form_konektivitas(port),
+                on_change=lambda _: AssetState.toggle_form_multiselect(key, opt),
                 style=rx.Style(
                     {
                         "width": "16px",
@@ -179,7 +180,7 @@ def _connector_checkbox_chip(port: Any) -> rx.Component:
                 ),
             ),
             rx.text(
-                port,
+                opt,
                 font_size=FontSize.SM,
                 font_weight=FontWeight.SEMIBOLD,
                 color=rx.cond(is_checked, Color.ACCENT, Color.TEXT),
@@ -192,459 +193,13 @@ def _connector_checkbox_chip(port: Any) -> rx.Component:
                 "padding": "8px 14px",
                 "background_color": rx.cond(is_checked, Color.INFO_BG, Color.TABLE_HEADER_BG),
                 "border": rx.cond(
-                    is_checked,
-                    f"1px solid {Color.ACCENT}",
-                    f"1px solid {Color.INPUT_BORDER}",
+                    is_checked, f"1px solid {Color.ACCENT}", f"1px solid {Color.INPUT_BORDER}"
                 ),
                 "border_radius": Radius.CONTROL,
                 "cursor": "pointer",
                 "display": "inline-flex",
-                "align_items": "center",
             }
         ),
-    )
-
-
-def _pc_spec_fields_section() -> rx.Component:
-    """Bagian spesifikasi dinamis untuk kategori PC dan Server."""
-    attrs: Any = AssetState.form_attributes
-    return rx.vstack(
-        _section_divider("2. Spesifikasi Perangkat (PC / Server)"),
-        rx.box(
-            rx.vstack(
-                _field_label("Jenis PC", required=True),
-                _select_input(
-                    options=AssetState.master_jenis_pc_options,
-                    value=attrs["jenis"],
-                    on_change=lambda v: AssetState.set_form_attr("jenis", v),
-                    disabled=AssetState.form_kategori == "Server",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Operasi System", required=True),
-                _text_input(
-                    value=attrs["os"],
-                    on_change=lambda v: AssetState.set_form_attr("os", v),
-                    placeholder="Windows 11 Pro / Ubuntu 24.04",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.box(
-            rx.vstack(
-                _field_label("CPU", required=True),
-                _text_input(
-                    value=attrs["cpu"],
-                    on_change=lambda v: AssetState.set_form_attr("cpu", v),
-                    placeholder="Contoh: Intel Core i5-12400",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("RAM", required=True),
-                _text_input(
-                    value=attrs["ram"],
-                    on_change=lambda v: AssetState.set_form_attr("ram", v),
-                    placeholder="Contoh: 16 GB DDR4",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.box(
-            rx.vstack(
-                _field_label("HDD / SSD", required=True),
-                _text_input(
-                    value=attrs["hdd_ssd"],
-                    on_change=lambda v: AssetState.set_form_attr("hdd_ssd", v),
-                    placeholder="Contoh: SSD NVMe 512 GB",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Mainboard"),
-                _text_input(
-                    value=attrs["mainboard"],
-                    on_change=lambda v: AssetState.set_form_attr("mainboard", v),
-                    placeholder="Contoh: MSI PRO H610M-E",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("VGA"),
-                _text_input(
-                    value=attrs["vga"],
-                    on_change=lambda v: AssetState.set_form_attr("vga", v),
-                    placeholder="Contoh: Intel UHD / GTX 1650",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.box(
-            rx.vstack(
-                _field_label("Monitor Terpasang"),
-                _text_input(
-                    value=attrs["monitor"],
-                    on_change=lambda v: AssetState.set_form_attr("monitor", v),
-                    placeholder='Contoh: LG 24" (MON-0001)',
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Keyboard"),
-                _text_input(
-                    value=attrs["keyboard"],
-                    on_change=lambda v: AssetState.set_form_attr("keyboard", v),
-                    placeholder="Contoh: Logitech K120",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Mouse"),
-                _text_input(
-                    value=attrs["mouse"],
-                    on_change=lambda v: AssetState.set_form_attr("mouse", v),
-                    placeholder="Contoh: Logitech B100",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.box(
-            rx.vstack(
-                _field_label("TDP CPU (Watt)"),
-                _text_input(
-                    value=attrs["tdp_cpu_w"],
-                    on_change=lambda v: AssetState.set_form_attr("tdp_cpu_w", v),
-                    placeholder="Contoh: 65",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("TDP GPU (Watt)"),
-                _text_input(
-                    value=attrs["tdp_gpu_w"],
-                    on_change=lambda v: AssetState.set_form_attr("tdp_gpu_w", v),
-                    placeholder="Contoh: 30",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        spacing="3",
-        width="100%",
-    )
-
-
-def _monitor_spec_fields_section() -> rx.Component:
-    """Bagian spesifikasi dinamis untuk kategori Monitor."""
-    attrs: Any = AssetState.form_attributes
-    return rx.vstack(
-        _section_divider("2. Spesifikasi Layar Monitor"),
-        rx.box(
-            rx.vstack(
-                _field_label("Merk (Pilih / Ketik Baru)", required=True),
-                _text_input(
-                    value=attrs["merk"],
-                    on_change=lambda v: AssetState.set_form_attr("merk", v),
-                    placeholder="LG, Dell, Samsung, AOC, HP...",
-                    list_id="dynamic-merk-datalist",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Tipe / Model", required=True),
-                _text_input(
-                    value=attrs["tipe_model"],
-                    on_change=lambda v: AssetState.set_form_attr("tipe_model", v),
-                    placeholder="Contoh: 24MK600M / UltraSharp U2422H",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.box(
-            rx.vstack(
-                _field_label('Ukuran Layar (inci ")', required=True),
-                _text_input(
-                    value=attrs["ukuran_layar"],
-                    on_change=lambda v: AssetState.set_form_attr("ukuran_layar", v),
-                    placeholder="24 / 21,5 / 23,8",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Resolusi Layar", required=True),
-                _text_input(
-                    value=attrs["resolusi_layar"],
-                    on_change=lambda v: AssetState.set_form_attr("resolusi_layar", v),
-                    placeholder="Contoh: 1920 × 1080",
-                    list_id="dynamic-resolusi-datalist",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            style=rx.Style(
-                {
-                    "width": "100%",
-                    "display": "grid",
-                    "grid_template_columns": "1fr 1fr",
-                    "gap": Space.S4,
-                }
-            ),
-        ),
-        rx.vstack(
-            _field_label("Konektivitas (Pilih minimal 1)", required=True),
-            rx.hstack(
-                rx.foreach(
-                    AssetState.master_konektivitas_options,
-                    _connector_checkbox_chip,
-                ),
-                spacing="2",
-                wrap="wrap",
-                width="100%",
-            ),
-            spacing="2",
-            align="start",
-            width="100%",
-        ),
-        spacing="3",
-        width="100%",
-    )
-
-
-def _non_it_spec_fields_section() -> rx.Component:
-    """Bagian spesifikasi dinamis untuk Kendaraan (Mobil/Motor), AC, dan Furnitur."""
-    attrs: Any = AssetState.form_attributes
-    return rx.vstack(
-        _section_divider("2. Spesifikasi Kategori Non-IT"),
-        rx.cond(
-            (AssetState.form_kategori == "Mobil") | (AssetState.form_kategori == "Motor"),
-            rx.vstack(
-                rx.box(
-                    rx.vstack(
-                        _field_label("Nomor Polisi", required=True),
-                        _text_input(
-                            value=attrs["nomor_polisi"],
-                            on_change=lambda v: AssetState.set_form_attr("nomor_polisi", v),
-                            placeholder="Contoh: R 1234 AB",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    rx.vstack(
-                        _field_label("Nomor Rangka", required=True),
-                        _text_input(
-                            value=attrs["nomor_rangka"],
-                            on_change=lambda v: AssetState.set_form_attr("nomor_rangka", v),
-                            placeholder="Nomor rangka STNK",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    rx.vstack(
-                        _field_label("Nomor Mesin", required=True),
-                        _text_input(
-                            value=attrs["nomor_mesin"],
-                            on_change=lambda v: AssetState.set_form_attr("nomor_mesin", v),
-                            placeholder="Nomor mesin STNK",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    style=rx.Style(
-                        {
-                            "width": "100%",
-                            "display": "grid",
-                            "grid_template_columns": "1fr 1fr 1fr",
-                            "gap": Space.S4,
-                        }
-                    ),
-                ),
-                rx.box(
-                    rx.vstack(
-                        _field_label("Masa Pajak Tahunan", required=True),
-                        _text_input(
-                            value=attrs["masa_pajak"],
-                            on_change=lambda v: AssetState.set_form_attr("masa_pajak", v),
-                            input_type="date",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    rx.vstack(
-                        _field_label("Masa STNK (5 Tahunan)", required=True),
-                        _text_input(
-                            value=attrs["masa_stnk"],
-                            on_change=lambda v: AssetState.set_form_attr("masa_stnk", v),
-                            input_type="date",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    style=rx.Style(
-                        {
-                            "width": "100%",
-                            "display": "grid",
-                            "grid_template_columns": "1fr 1fr",
-                            "gap": Space.S4,
-                        }
-                    ),
-                ),
-                spacing="3",
-                width="100%",
-            ),
-            rx.cond(
-                AssetState.form_kategori == "AC",
-                rx.box(
-                    rx.vstack(
-                        _field_label("Kapasitas PK", required=True),
-                        _text_input(
-                            value=attrs["kapasitas_pk"],
-                            on_change=lambda v: AssetState.set_form_attr("kapasitas_pk", v),
-                            placeholder="Contoh: 1 PK / 2 PK",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    rx.vstack(
-                        _field_label("Jenis Freon"),
-                        _text_input(
-                            value=attrs["jenis_freon"],
-                            on_change=lambda v: AssetState.set_form_attr("jenis_freon", v),
-                            placeholder="Contoh: R32 / R410A",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    style=rx.Style(
-                        {
-                            "width": "100%",
-                            "display": "grid",
-                            "grid_template_columns": "1fr 1fr",
-                            "gap": Space.S4,
-                        }
-                    ),
-                ),
-                rx.box(
-                    rx.vstack(
-                        _field_label("Material / Bahan"),
-                        _text_input(
-                            value=attrs["material"],
-                            on_change=lambda v: AssetState.set_form_attr("material", v),
-                            placeholder="Contoh: Kayu / Besi",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    rx.vstack(
-                        _field_label("Dimensi / Ukuran"),
-                        _text_input(
-                            value=attrs["dimensi"],
-                            on_change=lambda v: AssetState.set_form_attr("dimensi", v),
-                            placeholder="Contoh: 120 x 60 cm",
-                        ),
-                        spacing="1",
-                        align="start",
-                        width="100%",
-                    ),
-                    style=rx.Style(
-                        {
-                            "width": "100%",
-                            "display": "grid",
-                            "grid_template_columns": "1fr 1fr",
-                            "gap": Space.S4,
-                        }
-                    ),
-                ),
-            ),
-        ),
-        spacing="3",
-        width="100%",
     )
 
 
@@ -779,8 +334,7 @@ def asset_form_modal() -> rx.Component:
                                     options=AssetState.master_kategori_options,
                                     value=AssetState.form_kategori,
                                     on_change=AssetState.set_form_kategori,
-                                    disabled=AssetState.form_category_locked
-                                    & (AssetState.current_slug != "pc"),
+                                    disabled=AssetState.form_category_locked,
                                 ),
                                 spacing="1",
                                 align="start",
@@ -799,12 +353,13 @@ def asset_form_modal() -> rx.Component:
                             rx.vstack(
                                 _field_label(
                                     "Nama Aset / Hostname",
-                                    required=AssetState.form_kategori != "Monitor",
+                                    required=AssetState.form_status != "Backup",
                                 ),
                                 _text_input(
                                     value=AssetState.form_nama_aset,
                                     on_change=AssetState.set_form_nama_aset,
-                                    placeholder="Otomatis untuk Monitor bila dikosongkan",
+                                    placeholder="Nama unit (PC-DIREKTUR)",
+                                    disabled=AssetState.form_status == "Backup",
                                 ),
                                 spacing="1",
                                 align="start",
@@ -844,14 +399,13 @@ def asset_form_modal() -> rx.Component:
                             ),
                             rx.vstack(
                                 _field_label(
-                                    "Digunakan Oleh / Fungsi",
-                                    required=AssetState.form_is_digunakan
-                                    & (AssetState.form_kategori != "Monitor"),
+                                    "Digunakan Oleh",
+                                    required=AssetState.form_is_digunakan,
                                 ),
                                 _text_input(
                                     value=AssetState.form_digunakan_oleh,
                                     on_change=AssetState.set_form_digunakan_oleh,
-                                    placeholder="Nama pemakai / fungsi unit",
+                                    placeholder="Nama pemakai / divisi",
                                     disabled=AssetState.form_status == "Tidak Digunakan",
                                 ),
                                 spacing="1",
@@ -958,17 +512,94 @@ def asset_form_modal() -> rx.Component:
                             ),
                         ),
                         # Seksi 2: Spesifikasi Kategori Dinamis
-                        rx.match(
-                            AssetState.form_active_category_slug,
-                            ("pc", _pc_spec_fields_section()),
-                            ("server", _pc_spec_fields_section()),
-                            ("monitor", _monitor_spec_fields_section()),
-                            ("mobil", _non_it_spec_fields_section()),
-                            ("motor", _non_it_spec_fields_section()),
-                            ("ac", _non_it_spec_fields_section()),
-                            ("meja", _non_it_spec_fields_section()),
-                            ("kursi", _non_it_spec_fields_section()),
-                            ("lemari", _non_it_spec_fields_section()),
+                        # (Render Otomatis dari category_config.py)
+                        rx.cond(
+                            AssetState.form_has_spec_section,
+                            rx.vstack(
+                                _section_divider("2. Spesifikasi Kategori"),
+                                rx.box(
+                                    rx.foreach(
+                                        AssetState.form_spec_fields,
+                                        lambda f: rx.vstack(
+                                            _field_label(f["label"], required=f["required"]),
+                                            rx.match(
+                                                f["type"],
+                                                (
+                                                    "text",
+                                                    _text_input(
+                                                        value=AssetState.form_attributes[f["key"]],
+                                                        on_change=lambda v: (
+                                                            AssetState.set_form_attr(f["key"], v)
+                                                        ),
+                                                    ),
+                                                ),
+                                                (
+                                                    "number",
+                                                    _text_input(
+                                                        value=AssetState.form_attributes[f["key"]],
+                                                        on_change=lambda v: (
+                                                            AssetState.set_form_attr(f["key"], v)
+                                                        ),
+                                                        input_type="number",
+                                                    ),
+                                                ),
+                                                (
+                                                    "select",
+                                                    _select_input(
+                                                        options=f["options"],
+                                                        value=AssetState.form_attributes[f["key"]],
+                                                        on_change=lambda v: (
+                                                            AssetState.set_form_attr(f["key"], v)
+                                                        ),
+                                                    ),
+                                                ),
+                                                (
+                                                    "date",
+                                                    _text_input(
+                                                        value=AssetState.form_attributes[f["key"]],
+                                                        on_change=lambda v: (
+                                                            AssetState.set_form_attr(f["key"], v)
+                                                        ),
+                                                        input_type="date",
+                                                    ),
+                                                ),
+                                                (
+                                                    "multiselect",
+                                                    rx.hstack(
+                                                        rx.foreach(
+                                                            f["options"],
+                                                            lambda opt: _dynamic_multiselect_chip(
+                                                                f["key"], opt
+                                                            ),
+                                                        ),
+                                                        wrap="wrap",
+                                                        spacing="2",
+                                                    ),
+                                                ),
+                                                _text_input(
+                                                    value=AssetState.form_attributes[f["key"]],
+                                                    on_change=lambda v: AssetState.set_form_attr(
+                                                        f["key"], v
+                                                    ),
+                                                ),
+                                            ),
+                                            spacing="1",
+                                            align="start",
+                                            width="100%",
+                                        ),
+                                    ),
+                                    style=rx.Style(
+                                        {
+                                            "width": "100%",
+                                            "display": "grid",
+                                            "grid_template_columns": "1fr 1fr",
+                                            "gap": Space.S4,
+                                        }
+                                    ),
+                                ),
+                                spacing="3",
+                                width="100%",
+                            ),
                             rx.fragment(),
                         ),
                         rx.vstack(

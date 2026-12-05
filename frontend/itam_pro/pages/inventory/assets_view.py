@@ -3,7 +3,7 @@ Halaman Tunggal Generik Inventaris Aset ITAM Pro (Tahap 6c-1).
 Melayani route `/assets` (Semua Aset) dan `/assets/c/[slug]` (View per Kategori).
 """
 
-from typing import Any, cast
+from typing import Any
 
 import reflex as rx
 
@@ -14,10 +14,6 @@ from itam_pro.components.tables import (
     reusable_data_table,
     table_pagination,
 )
-from itam_pro.components.tables.filter_bar import (
-    ColumnToggleOption,
-    column_visibility_popover,
-)
 from itam_pro.components.ui import (
     PillSelectConfig,
     action_primary_button,
@@ -27,26 +23,10 @@ from itam_pro.components.ui import (
     pill_filter_bar,
     secondary_button,
     stat_card,
-    tab_bar,
 )
-from itam_pro.services.category_config import (
-    build_column_toggle_options,
-    build_table_columns_for_slug,
-)
+from itam_pro.services.category_config import build_table_columns_for_slug
 from itam_pro.states.asset_state import AssetState
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Space
-
-ALL_ASSETS_COLUMNS = build_table_columns_for_slug("")
-PC_VIEW_COLUMNS = build_table_columns_for_slug("pc")
-SERVER_VIEW_COLUMNS = build_table_columns_for_slug("server")
-MONITOR_VIEW_COLUMNS = build_table_columns_for_slug("monitor")
-UPS_VIEW_COLUMNS = build_table_columns_for_slug("ups")
-
-ALL_ASSETS_COL_OPTIONS = build_column_toggle_options("")
-PC_COL_OPTIONS = build_column_toggle_options("pc")
-SERVER_COL_OPTIONS = build_column_toggle_options("server")
-MONITOR_COL_OPTIONS = build_column_toggle_options("monitor")
-UPS_COL_OPTIONS = build_column_toggle_options("ups")
 
 
 def _inventory_header() -> rx.Component:
@@ -56,20 +36,8 @@ def _inventory_header() -> rx.Component:
         subtitle=AssetState.page_subtitle,
         actions=[
             secondary_button(
-                label="Stock Opname QR",
-                on_click=AssetState.open_opname_modal,
-            ),
-            secondary_button(
-                label="Gabungkan Aset",
-                on_click=AssetState.open_merge_modal,
-            ),
-            secondary_button(
-                label="Export",
+                label="Export CSV",
                 on_click=AssetState.export_active_filtered_csv,
-            ),
-            secondary_button(
-                label="Import",
-                on_click=AssetState.open_import_modal,
             ),
             action_primary_button(
                 label=AssetState.add_button_label,
@@ -147,163 +115,9 @@ def _four_kpi_cards_row() -> rx.Component:
     )
 
 
-def _category_tile(group_key: str, label: str, count_key: str) -> rx.Component:
-    """Satu tile kelompok kategori ala _type_tiles_row Credential Manager."""
-    is_active = AssetState.active_group == group_key
-    safe_count = rx.cond(
-        AssetState.sidebar_counts[count_key],
-        AssetState.sidebar_counts[count_key],
-        0,
-    )
-    return rx.el.button(
-        rx.vstack(
-            rx.text(
-                label,
-                font_size=FontSize.SM,
-                font_weight=FontWeight.BOLD,
-                color=Color.TEXT,
-                line_height="1.2",
-                text_align="left",
-            ),
-            rx.text(
-                f"{safe_count} aset",
-                font_size=FontSize.XS,
-                color=Color.MUTED,
-                style=rx.Style({"font_variant_numeric": "tabular-nums"}),
-            ),
-            spacing="1",
-            align="start",
-            width="100%",
-        ),
-        type="button",
-        aria_pressed=is_active,
-        on_click=AssetState.select_category_group(group_key),
-        style=rx.Style(
-            {
-                "padding": "12px 16px",
-                "border_radius": Radius.CARD,
-                "background_color": Color.SURFACE,
-                "border": rx.cond(
-                    is_active,
-                    f"2px solid {Color.ACCENT}",
-                    f"1px solid {Color.BORDER}",
-                ),
-                "box_shadow": rx.cond(is_active, Shadow.KPI_ACTIVE_RING, Shadow.TABLE_CARD),
-                "cursor": "pointer",
-                "text_align": "left",
-                "font_family": FONT_FAMILY,
-                "width": "100%",
-                "transition": "all 0.15s ease",
-                "_hover": {
-                    "border_color": Color.ACCENT,
-                    "transform": "translateY(-1px)",
-                },
-            }
-        ),
-    )
-
-
-def _category_tiles_row() -> rx.Component:
-    """Baris 8 tile kategori utama ala _type_tiles_row Kredensial."""
-    return rx.box(
-        _category_tile("all", "Semua", "all"),
-        _category_tile("perangkat-it", "Perangkat IT", "perangkat-it"),
-        _category_tile("komponen-periferal", "Komponen & Periferal", "komponen-periferal"),
-        _category_tile("jaringan", "Jaringan", "jaringan"),
-        _category_tile("kendaraan", "Kendaraan", "kendaraan"),
-        _category_tile("peralatan-kantor", "Peralatan Kantor", "peralatan-kantor"),
-        _category_tile("furnitur", "Furnitur", "furnitur"),
-        _category_tile("lainnya", "Lainnya", "lainnya"),
-        style=rx.Style(
-            {
-                "width": "100%",
-                "display": "grid",
-                "grid_template_columns": "repeat(8, minmax(0, 1fr))",
-                "gap": "10px",
-                "@media (max-width: 1200px)": {
-                    "grid_template_columns": "repeat(4, minmax(0, 1fr))",
-                },
-                "@media (max-width: 640px)": {
-                    "grid_template_columns": "repeat(2, minmax(0, 1fr))",
-                },
-            }
-        ),
-    )
-
-
-def _subcategory_tab_bar() -> rx.Component:
-    """Tab sub-kategori dengan badge hitungan di bagian atas kartu tabel."""
-    it_tabs = [
-        {
-            "key": "",
-            "label": "Semua Perangkat IT",
-            "count": AssetState.sidebar_counts["perangkat-it"],
-        },
-        {"key": "pc", "label": "PC & Laptop", "count": AssetState.sidebar_counts["pc"]},
-        {"key": "server", "label": "Server", "count": AssetState.sidebar_counts["server"]},
-        {"key": "monitor", "label": "Monitor", "count": AssetState.sidebar_counts["monitor"]},
-        {"key": "ups", "label": "UPS", "count": AssetState.sidebar_counts["ups"]},
-    ]
-    vehicle_tabs = [
-        {"key": "", "label": "Semua Kendaraan", "count": AssetState.sidebar_counts["kendaraan"]},
-        {"key": "mobil", "label": "Mobil"},
-        {"key": "motor", "label": "Motor"},
-    ]
-    office_tabs = [
-        {"key": "ac", "label": "AC", "count": AssetState.sidebar_counts["peralatan-kantor"]},
-    ]
-    furniture_tabs = [
-        {"key": "", "label": "Semua Furnitur", "count": AssetState.sidebar_counts["furnitur"]},
-        {"key": "meja", "label": "Meja"},
-        {"key": "kursi", "label": "Kursi"},
-        {"key": "lemari", "label": "Lemari"},
-    ]
-
-    return cast(
-        rx.Component,
-        rx.match(
-            AssetState.active_group,
-            (
-                "kendaraan",
-                tab_bar(
-                    tabs_with_count=vehicle_tabs,
-                    active=AssetState.current_slug,
-                    on_change=AssetState.select_subcategory,
-                ),
-            ),
-            (
-                "peralatan-kantor",
-                tab_bar(
-                    tabs_with_count=office_tabs,
-                    active=AssetState.current_slug,
-                    on_change=AssetState.select_subcategory,
-                ),
-            ),
-            (
-                "furnitur",
-                tab_bar(
-                    tabs_with_count=furniture_tabs,
-                    active=AssetState.current_slug,
-                    on_change=AssetState.select_subcategory,
-                ),
-            ),
-            tab_bar(
-                tabs_with_count=it_tabs,
-                active=AssetState.current_slug,
-                on_change=AssetState.select_subcategory,
-            ),
-        ),
-    )
-
-
 def _filter_bar_by_slug() -> rx.Component:
-    """Bangun Pill Filter Bar dinamis per kategori + popover Atur kolom di kanan."""
-
-    def _build_bar(
-        placeholder: str,
-        selects: list[PillSelectConfig],
-        col_options: list[ColumnToggleOption],
-    ) -> rx.Component:
+    """Bangun Pill Filter Bar sederhana tanpa Atur Kolom."""
+    def _build_bar(placeholder: str, selects: list[PillSelectConfig]) -> rx.Component:
         return pill_filter_bar(
             search_placeholder=placeholder,
             search_value=AssetState.search_query,
@@ -311,49 +125,21 @@ def _filter_bar_by_slug() -> rx.Component:
             search_width="270px",
             selects=selects,
             on_reset=AssetState.reset_filters,
-            right_slot=rx.hstack(
-                column_visibility_popover(
-                    column_options=col_options,
-                    hidden_columns=AssetState.hidden_columns,
-                    on_toggle_column=AssetState.toggle_column_visibility,
-                    on_reset_columns=AssetState.reset_column_visibility,
-                ),
-                rx.text(
-                    AssetState.result_count_label,
-                    font_size=FontSize.SM,
-                    font_weight=FontWeight.BOLD,
-                    color=Color.MUTED,
-                    white_space="nowrap",
-                ),
-                spacing="3",
-                align="center",
+            right_slot=rx.text(
+                AssetState.result_count_label,
+                font_size=FontSize.SM,
+                font_weight=FontWeight.BOLD,
+                color=Color.MUTED,
+                white_space="nowrap",
             ),
         )
 
-    all_selects: list[PillSelectConfig] = [
-        {
-            "placeholder": "Semua kategori",
-            "value": AssetState.kategori_filter,
-            "options": AssetState.master_kategori_options,
-            "on_change": AssetState.set_kategori_filter,
-        },
-        {
-            "placeholder": "Semua pemilik",
-            "value": AssetState.kepemilikan_filter,
-            "options": AssetState.master_kepemilikan_options,
-            "on_change": AssetState.set_kepemilikan_filter,
-        },
+    default_selects: list[PillSelectConfig] = [
         {
             "placeholder": "Semua lokasi",
             "value": AssetState.lokasi_filter,
             "options": AssetState.master_lokasi_options,
             "on_change": AssetState.set_lokasi_filter,
-        },
-        {
-            "placeholder": "Semua kondisi",
-            "value": AssetState.kondisi_filter,
-            "options": AssetState.master_kondisi_options,
-            "on_change": AssetState.set_kondisi_filter,
         },
         {
             "placeholder": "Semua status",
@@ -363,202 +149,42 @@ def _filter_bar_by_slug() -> rx.Component:
         },
     ]
 
-    pc_selects: list[PillSelectConfig] = [
-        {
-            "placeholder": "Semua OS",
-            "value": AssetState.filter_os_value,
-            "options": AssetState.os_filter_options,
-            "on_change": AssetState.set_attr_filter("os"),
-        },
-        {
-            "placeholder": "Semua RAM",
-            "value": AssetState.filter_ram_value,
-            "options": AssetState.ram_filter_options,
-            "on_change": AssetState.set_attr_filter("ram"),
-        },
-        {
-            "placeholder": "Semua lokasi",
-            "value": AssetState.lokasi_filter,
-            "options": AssetState.master_lokasi_options,
-            "on_change": AssetState.set_lokasi_filter,
-        },
-        {
-            "placeholder": "Semua pemilik",
-            "value": AssetState.kepemilikan_filter,
-            "options": AssetState.master_kepemilikan_options,
-            "on_change": AssetState.set_kepemilikan_filter,
-        },
-    ]
-
-    monitor_selects: list[PillSelectConfig] = [
-        {
-            "placeholder": "Semua merk",
-            "value": AssetState.filter_merk_value,
-            "options": AssetState.master_merk_options,
-            "on_change": AssetState.set_attr_filter("merk"),
-        },
-        {
-            "placeholder": "Semua ukuran",
-            "value": AssetState.filter_ukuran_value,
-            "options": AssetState.master_ukuran_options,
-            "on_change": AssetState.set_attr_filter("ukuran_layar"),
-        },
-        {
-            "placeholder": "Semua resolusi",
-            "value": AssetState.filter_resolusi_value,
-            "options": AssetState.master_resolusi_options,
-            "on_change": AssetState.set_attr_filter("resolusi_layar"),
-        },
-        {
-            "placeholder": "Semua konektivitas",
-            "value": AssetState.filter_konektivitas_value,
-            "options": AssetState.master_konektivitas_options,
-            "on_change": AssetState.set_attr_filter("konektivitas"),
-        },
-        {
-            "placeholder": "Semua lokasi",
-            "value": AssetState.lokasi_filter,
-            "options": AssetState.master_lokasi_options,
-            "on_change": AssetState.set_lokasi_filter,
-        },
-        {
-            "placeholder": "Semua pemilik",
-            "value": AssetState.kepemilikan_filter,
-            "options": AssetState.master_kepemilikan_options,
-            "on_change": AssetState.set_kepemilikan_filter,
-        },
-    ]
-
-    default_cat_selects: list[PillSelectConfig] = [
-        {
-            "placeholder": "Semua lokasi",
-            "value": AssetState.lokasi_filter,
-            "options": AssetState.master_lokasi_options,
-            "on_change": AssetState.set_lokasi_filter,
-        },
-        {
-            "placeholder": "Semua pemilik",
-            "value": AssetState.kepemilikan_filter,
-            "options": AssetState.master_kepemilikan_options,
-            "on_change": AssetState.set_kepemilikan_filter,
-        },
-        {
-            "placeholder": "Semua kondisi",
-            "value": AssetState.kondisi_filter,
-            "options": AssetState.master_kondisi_options,
-            "on_change": AssetState.set_kondisi_filter,
-        },
-        {
-            "placeholder": "Semua status",
-            "value": AssetState.status_filter,
-            "options": AssetState.master_status_options,
-            "on_change": AssetState.set_status_filter,
-        },
-    ]
-
-    return cast(
-        rx.Component,
-        rx.match(
-            AssetState.current_slug,
-            (
-                "",
-                _build_bar(
-                    "Cari ID aset, nama aset, SN/PID, pemakai...",
-                    all_selects,
-                    ALL_ASSETS_COL_OPTIONS,
-                ),
-            ),
-            (
-                "pc",
-                _build_bar(
-                    "Cari hostname PC, user, CPU, OS...",
-                    pc_selects,
-                    PC_COL_OPTIONS,
-                ),
-            ),
-            (
-                "server",
-                _build_bar(
-                    "Cari ID server, nama server, CPU, OS...",
-                    pc_selects,
-                    SERVER_COL_OPTIONS,
-                ),
-            ),
-            (
-                "monitor",
-                _build_bar(
-                    "Cari ID aset, merk, tipe monitor...",
-                    monitor_selects,
-                    MONITOR_COL_OPTIONS,
-                ),
-            ),
-            (
-                "ups",
-                _build_bar(
-                    "Cari ID UPS, merek, kapasitas, beban...",
-                    default_cat_selects,
-                    UPS_COL_OPTIONS,
-                ),
-            ),
-            _build_bar(
-                "Cari ID aset, nama unit, SN/PID...",
-                default_cat_selects,
-                ALL_ASSETS_COL_OPTIONS,
-            ),
-        ),
-    )
+    return _build_bar("Cari ID aset, nama, SN/PID...", default_selects)
 
 
 def _table_by_slug() -> rx.Component:
-    """Render reusable_data_table dengan kolom dasar + kolom schema kategori."""
-
-    def _build_table(cols: list) -> rx.Component:
-        return reusable_data_table(
-            columns=cols,
-            rows=AssetState.items,
-            id_key="id_aset",
-            selected_ids=AssetState.selected_ids,
-            active_row_id=AssetState.active_asset_id,
-            all_selected=AssetState.all_current_selected,
-            is_loading=AssetState.is_loading,
-            on_toggle_all=AssetState.toggle_select_all,
-            on_toggle_row=AssetState.toggle_row_selection,
-            on_row_click=AssetState.open_asset_detail_page,
-            on_edit_row=AssetState.open_edit_modal,
-            on_duplicate_row=AssetState.open_duplicate_modal,
-            on_delete_row=AssetState.confirm_delete_asset,
-            on_reset_filter=AssetState.reset_filters,
-            sort_by=AssetState.sort_by,
-            sort_dir=AssetState.sort_dir,
-            on_sort=AssetState.toggle_sort,
-            hidden_columns=AssetState.hidden_columns,
-            empty_message=AssetState.empty_state_title,
-            empty_subtitle=AssetState.empty_state_subtitle,
-            empty_action_label=AssetState.empty_state_action_label,
-            on_empty_action=AssetState.reset_filters,
-        )
-
-    return cast(
-        rx.Component,
-        rx.match(
-            AssetState.current_slug,
-            ("pc", _build_table(PC_VIEW_COLUMNS)),
-            ("server", _build_table(SERVER_VIEW_COLUMNS)),
-            ("monitor", _build_table(MONITOR_VIEW_COLUMNS)),
-            ("ups", _build_table(UPS_VIEW_COLUMNS)),
-            _build_table(ALL_ASSETS_COLUMNS),
-        ),
+    return reusable_data_table(
+        columns=build_table_columns_for_slug(AssetState.current_slug),
+        rows=AssetState.items,
+        id_key="id_aset",
+        selected_ids=AssetState.selected_ids,
+        active_row_id=AssetState.active_asset_id,
+        all_selected=AssetState.all_current_selected,
+        is_loading=AssetState.is_loading,
+        on_toggle_all=AssetState.toggle_select_all,
+        on_toggle_row=AssetState.toggle_row_selection,
+        on_row_click=AssetState.open_asset_detail_page,
+        on_edit_row=AssetState.open_edit_modal,
+        on_duplicate_row=AssetState.open_duplicate_modal,
+        on_delete_row=AssetState.confirm_delete_asset,
+        on_reset_filter=AssetState.reset_filters,
+        sort_by=AssetState.sort_by,
+        sort_dir=AssetState.sort_dir,
+        on_sort=AssetState.toggle_sort,
+        hidden_columns=AssetState.hidden_columns,
+        empty_message=AssetState.empty_state_title,
+        empty_subtitle=AssetState.empty_state_subtitle,
+        empty_action_label=AssetState.empty_state_action_label,
+        on_empty_action=AssetState.reset_filters,
     )
 
 
 def assets_view_page() -> rx.Component:
-    """Halaman Semua Aset (/assets) dengan 4 Kartu KPI dan Tabel Satu Data Induk."""
+    """Halaman Semua Aset dengan Struktur Baru."""
     content = rx.vstack(
         _inventory_header(),
         _four_kpi_cards_row(),
-        _category_tiles_row(),
         rx.box(
-            _subcategory_tab_bar(),
             _filter_bar_by_slug(),
             _table_by_slug(),
             table_pagination(
@@ -603,21 +229,14 @@ def assets_view_page() -> rx.Component:
             on_edit=AssetState.edit_active_asset,
             on_duplicate=AssetState.duplicate_active_asset,
             on_delete=AssetState.delete_active_asset,
-            tabs=(
-                ("detail", "Rincian Aset"),
-                ("history", "Riwayat & Log"),
-            ),
+            tabs=(("detail", "Rincian Aset"), ("history", "Riwayat & Log")),
         ),
         asset_form_modal(),
-        _stock_opname_modal(),
-        _import_assets_modal(),
-        _merge_assets_modal(),
         confirm_delete_dialog(
             is_open=AssetState.delete_dialog_open,
             title="Hapus Unit Aset?",
             description=(
-                f"Apakah Anda yakin ingin menghapus aset {AssetState.asset_to_delete} "
-                f"({AssetState.asset_to_delete_label}) beserta seluruh spesifikasinya? "
+                f"Apakah Anda yakin ingin menghapus aset {AssetState.asset_to_delete}? "
                 "Tindakan ini akan dicatat pada Audit Log."
             ),
             on_cancel=AssetState.cancel_delete,
@@ -628,10 +247,7 @@ def assets_view_page() -> rx.Component:
         align="start",
         width="100%",
     )
-    return base_layout(
-        content=content,
-        breadcrumb=("Inventory", AssetState.breadcrumb_title),
-    )
+    return base_layout(content=content, breadcrumb=("Inventory", AssetState.breadcrumb_title))
 
 
 def _detail_field_card(label: str, value: Any, is_mono_blue: bool = False) -> rx.Component:
@@ -1443,357 +1059,6 @@ def _component_move_modal() -> rx.Component:
     )
 
 
-def _stock_opname_modal() -> rx.Component:
-    """Modal Stock Opname QR & Laporan Selisih (Seksi 14 & 18)."""
-    return rx.cond(
-        AssetState.opname_modal_open,
-        rx.box(
-            rx.box(
-                on_click=AssetState.close_opname_modal,
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "inset": "0",
-                        "background_color": Color.SCRIM,
-                        "z_index": "80",
-                    }
-                ),
-            ),
-            rx.box(
-                rx.vstack(
-                    rx.hstack(
-                        rx.heading(
-                            "Stock Opname (Pindai QR & Laporan Selisih)",
-                            font_size=FontSize.SUBTITLE,
-                            font_weight=FontWeight.EXTRABOLD,
-                        ),
-                        rx.spacer(),
-                        rx.el.button(
-                            rx.icon(tag="x", size=16, color=Color.MUTED),
-                            type="button",
-                            on_click=AssetState.close_opname_modal,
-                            style=rx.Style(
-                                {
-                                    "background": "transparent",
-                                    "border": "none",
-                                    "cursor": "pointer",
-                                }
-                            ),
-                        ),
-                        width="100%",
-                        align="center",
-                    ),
-                    rx.hstack(
-                        _detail_field_card(
-                            "TERDAFTAR", AssetState.opname_summary["total_terdaftar"]
-                        ),
-                        _detail_field_card(
-                            "DITEMUKAN", AssetState.opname_summary["ditemukan"]
-                        ),
-                        _detail_field_card(
-                            "TIDAK DITEMUKAN", AssetState.opname_summary["tidak_ditemukan"]
-                        ),
-                        _detail_field_card(
-                            "SELISIH / BELUM SCAN", AssetState.opname_summary["selisih"]
-                        ),
-                        spacing="2",
-                        width="100%",
-                    ),
-                    rx.cond(
-                        AssetState.opname_error != "",
-                        rx.text(
-                            AssetState.opname_error,
-                            font_size=FontSize.XS,
-                            color=Color.DANGER_FG,
-                            font_weight=FontWeight.BOLD,
-                        ),
-                    ),
-                    rx.cond(
-                        AssetState.opname_feedback != "",
-                        rx.text(
-                            AssetState.opname_feedback,
-                            font_size=FontSize.XS,
-                            color=Color.SUCCESS_FG,
-                            font_weight=FontWeight.BOLD,
-                        ),
-                    ),
-                    rx.hstack(
-                        rx.el.input(
-                            value=AssetState.opname_qr_input,
-                            on_change=AssetState.set_opname_qr_input,
-                            placeholder="Pindai URL QR atau ketik Aset ID (mis. PC-003)...",
-                            style=rx.Style(
-                                {
-                                    "flex": "1",
-                                    "height": "38px",
-                                    "padding": "0 12px",
-                                    "border": f"1px solid {Color.INPUT_BORDER}",
-                                    "border_radius": Radius.CONTROL,
-                                }
-                            ),
-                        ),
-                        rx.el.select(
-                            rx.el.option("Ditemukan", value="Ditemukan"),
-                            rx.el.option("Tidak ditemukan", value="Tidak ditemukan"),
-                            value=AssetState.opname_status_choice,
-                            on_change=AssetState.set_opname_status_choice,
-                            style=rx.Style(
-                                {
-                                    "height": "38px",
-                                    "padding": "0 12px",
-                                    "border": f"1px solid {Color.INPUT_BORDER}",
-                                    "border_radius": Radius.CONTROL,
-                                }
-                            ),
-                        ),
-                        action_primary_button("Tandai", on_click=AssetState.submit_opname_scan),
-                        spacing="2",
-                        width="100%",
-                    ),
-                    rx.hstack(
-                        secondary_button("Tutup", on_click=AssetState.close_opname_modal),
-                        justify="end",
-                        width="100%",
-                    ),
-                    spacing="3",
-                    width="100%",
-                ),
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "top": "50%",
-                        "left": "50%",
-                        "transform": "translate(-50%, -50%)",
-                        "width": "620px",
-                        "max_width": "94vw",
-                        "background_color": Color.SURFACE,
-                        "border": f"1px solid {Color.BORDER}",
-                        "border_radius": Radius.CARD,
-                        "padding": "24px",
-                        "z_index": "90",
-                    }
-                ),
-            ),
-        ),
-        rx.fragment(),
-    )
-
-
-def _import_assets_modal() -> rx.Component:
-    """Modal Import CSV Aset Lama dengan Pratinjau Validasi (Seksi 14 & 18)."""
-    return rx.cond(
-        AssetState.import_modal_open,
-        rx.box(
-            rx.box(
-                on_click=AssetState.close_import_modal,
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "inset": "0",
-                        "background_color": Color.SCRIM,
-                        "z_index": "80",
-                    }
-                ),
-            ),
-            rx.box(
-                rx.vstack(
-                    rx.hstack(
-                        rx.heading(
-                            "Import Aset Lama (CSV / Excel)",
-                            font_size=FontSize.SUBTITLE,
-                            font_weight=FontWeight.EXTRABOLD,
-                        ),
-                        rx.spacer(),
-                        rx.el.button(
-                            rx.icon(tag="x", size=16, color=Color.MUTED),
-                            type="button",
-                            on_click=AssetState.close_import_modal,
-                            style=rx.Style(
-                                {
-                                    "background": "transparent",
-                                    "border": "none",
-                                    "cursor": "pointer",
-                                }
-                            ),
-                        ),
-                        width="100%",
-                        align="center",
-                    ),
-                    rx.text(
-                        "Format kolom: Nama Aset, Kategori, Pengguna, Lokasi, Status, Kondisi,"
-                        " Serial Number",
-                        font_size=FontSize.XS,
-                        color=Color.MUTED,
-                    ),
-                    rx.el.textarea(
-                        value=AssetState.import_csv_text,
-                        on_change=AssetState.set_import_csv_text,
-                        rows=5,
-                        style=rx.Style(
-                            {
-                                "width": "100%",
-                                "padding": "10px",
-                                "font_family": "monospace",
-                                "font_size": FontSize.XS,
-                                "border": f"1px solid {Color.INPUT_BORDER}",
-                                "border_radius": Radius.CONTROL,
-                            }
-                        ),
-                    ),
-                    rx.cond(
-                        AssetState.import_preview_done,
-                        rx.text(
-                            AssetState.import_validation_summary,
-                            font_size=FontSize.XS,
-                            font_weight=FontWeight.BOLD,
-                            color=Color.ACCENT,
-                        ),
-                    ),
-                    rx.hstack(
-                        secondary_button("Batal", on_click=AssetState.close_import_modal),
-                        secondary_button(
-                            "Validasi & Pratinjau", on_click=AssetState.run_import_preview
-                        ),
-                        action_primary_button(
-                            "Simpan Baris Valid", on_click=AssetState.execute_import_commit
-                        ),
-                        justify="end",
-                        spacing="2",
-                        width="100%",
-                    ),
-                    spacing="3",
-                    width="100%",
-                ),
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "top": "50%",
-                        "left": "50%",
-                        "transform": "translate(-50%, -50%)",
-                        "width": "560px",
-                        "max_width": "94vw",
-                        "background_color": Color.SURFACE,
-                        "border": f"1px solid {Color.BORDER}",
-                        "border_radius": Radius.CARD,
-                        "padding": "24px",
-                        "z_index": "90",
-                    }
-                ),
-            ),
-        ),
-        rx.fragment(),
-    )
-
-
-def _merge_assets_modal() -> rx.Component:
-    """Modal Gabungkan Aset Duplikat untuk Admin (Seksi 13)."""
-    return rx.cond(
-        AssetState.merge_modal_open,
-        rx.box(
-            rx.box(
-                on_click=AssetState.close_merge_modal,
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "inset": "0",
-                        "background_color": Color.SCRIM,
-                        "z_index": "80",
-                    }
-                ),
-            ),
-            rx.box(
-                rx.vstack(
-                    rx.heading(
-                        "Gabungkan Aset Duplikat",
-                        font_size=FontSize.SUBTITLE,
-                        font_weight=FontWeight.EXTRABOLD,
-                    ),
-                    rx.text(
-                        "Seluruh relasi komponen, IP, kredensial, dan jadwal maintenance dari Aset"
-                        " Duplikat akan dipindahkan ke Aset Induk.",
-                        font_size=FontSize.XS,
-                        color=Color.MUTED,
-                    ),
-                    rx.cond(
-                        AssetState.merge_error != "",
-                        rx.text(
-                            AssetState.merge_error,
-                            font_size=FontSize.XS,
-                            color=Color.DANGER_FG,
-                            font_weight=FontWeight.BOLD,
-                        ),
-                    ),
-                    rx.text(
-                        "ID Aset Duplikat (Sumber yang akan dinonaktifkan) *",
-                        font_size=FontSize.XS,
-                        font_weight=FontWeight.BOLD,
-                    ),
-                    rx.el.input(
-                        value=AssetState.merge_source_id,
-                        on_change=AssetState.set_merge_source_id,
-                        placeholder="Contoh: PC-034",
-                        style=rx.Style(
-                            {
-                                "width": "100%",
-                                "height": "38px",
-                                "padding": "0 12px",
-                                "border": f"1px solid {Color.INPUT_BORDER}",
-                                "border_radius": Radius.CONTROL,
-                            }
-                        ),
-                    ),
-                    rx.text(
-                        "ID Aset Utama (Tujuan penggabungan) *",
-                        font_size=FontSize.XS,
-                        font_weight=FontWeight.BOLD,
-                    ),
-                    rx.el.input(
-                        value=AssetState.merge_target_id,
-                        on_change=AssetState.set_merge_target_id,
-                        placeholder="Contoh: PC-003",
-                        style=rx.Style(
-                            {
-                                "width": "100%",
-                                "height": "38px",
-                                "padding": "0 12px",
-                                "border": f"1px solid {Color.INPUT_BORDER}",
-                                "border_radius": Radius.CONTROL,
-                            }
-                        ),
-                    ),
-                    rx.hstack(
-                        secondary_button("Batal", on_click=AssetState.close_merge_modal),
-                        action_primary_button(
-                            "Gabungkan Aset", on_click=AssetState.submit_merge_assets
-                        ),
-                        justify="end",
-                        spacing="2",
-                        width="100%",
-                    ),
-                    spacing="3",
-                    width="100%",
-                ),
-                style=rx.Style(
-                    {
-                        "position": "fixed",
-                        "top": "50%",
-                        "left": "50%",
-                        "transform": "translate(-50%, -50%)",
-                        "width": "440px",
-                        "max_width": "94vw",
-                        "background_color": Color.SURFACE,
-                        "border": f"1px solid {Color.BORDER}",
-                        "border_radius": Radius.CARD,
-                        "padding": "24px",
-                        "z_index": "90",
-                    }
-                ),
-            ),
-        ),
-        rx.fragment(),
-    )
-
-
 def _component_tab_view() -> rx.Component:
     """Isi Tab Komponen pada Detail PC / Server sesuai Artboard 12 (Kiri)."""
     return rx.vstack(
@@ -2519,9 +1784,6 @@ def asset_detail_page() -> rx.Component:
         _qr_label_modal(),
         _component_move_modal(),
         asset_form_modal(),
-        _stock_opname_modal(),
-        _import_assets_modal(),
-        _merge_assets_modal(),
         spacing="4",
         align="start",
         width="100%",

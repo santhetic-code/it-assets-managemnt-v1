@@ -39,17 +39,19 @@ from itam_pro.services.router_utils import get_current_params, get_current_raw_p
 from itam_pro.services.validators import validate_asset_business_rules
 
 _DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
-    "all": 77,
-    "pc": 33,
-    "server": 16,
-    "monitor": 4,
-    "ups": 24,
-    "perangkat-it": 77,
-    "komponen-periferal": 0,
-    "jaringan": 0,
+    "all": 0,
+    "komputer": 0,
+    "laptop": 0,
+    "monitor": 0,
+    "keyboard-mouse": 0,
+    "ssd-hdd": 0,
+    "ram": 0,
+    "ups": 0,
+    "ac": 0,
+    "cctv": 0,
     "kendaraan": 0,
-    "peralatan-kantor": 0,
     "furnitur": 0,
+    "jaringan": 0,
     "lainnya": 0,
 }
 
@@ -76,20 +78,7 @@ class AssetState(rx.State):
     sort_dir: str = "asc"
 
     # Counts seragam untuk Kartu, Baris Kategori, dan Sidebar (Seksi 7 & 8)
-    sidebar_counts: dict[str, int] = {
-        "all": 77,
-        "pc": 33,
-        "server": 16,
-        "monitor": 4,
-        "ups": 24,
-        "perangkat-it": 77,
-        "komponen-periferal": 0,
-        "jaringan": 0,
-        "kendaraan": 0,
-        "peralatan-kantor": 0,
-        "furnitur": 0,
-        "lainnya": 0,
-    }
+    sidebar_counts: dict[str, int] = dict(_DEFAULT_SIDEBAR_COUNTS)
     summary_counts: dict[str, int] = {
         "total": 77,
         "digunakan": 63,
@@ -180,8 +169,22 @@ class AssetState(rx.State):
     duplicate_count_form: int = 1
 
     # Field Spesifikasi Kategori pada Form (disimpan ke asset.attributes)
-    form_attributes: dict[str, str] = {}
-    form_konektivitas: list[str] = ["HDMI"]
+    form_attributes: dict[str, Any] = {}
+
+    @rx.event
+    def toggle_form_multiselect(self, key: str, val: str) -> None:
+        """Toggle nilai untuk input bertipe multiselect pada form dinamis."""
+        current = self.form_attributes.get(key, [])
+        if not isinstance(current, list):
+            current = []
+        if val in current:
+            current = [x for x in current if x != val]
+        else:
+            current = [*current, val]
+
+        updated = dict(self.form_attributes)
+        updated[key] = current
+        self.form_attributes = updated
 
     # Master options dinamis (mendukung combobox tambah Merk/Resolusi baru)
     custom_merk_options: list[str] = list(MASTER_MERK_MONITOR)
@@ -370,8 +373,6 @@ class AssetState(rx.State):
 
     @rx.var(cache=True)
     def master_kategori_options(self) -> list[str]:
-        if self.form_category_locked and self.current_slug == "pc":
-            return ["PC", "Server"]
         return list(MASTER_KATEGORI)
 
     @rx.var(cache=True)
@@ -789,8 +790,7 @@ class AssetState(rx.State):
                     merged_summary["in_use_percent"] = int(res["summary"]["in_use_percent"] or 0)
                 elif "digunakan" in res["summary"] or "in_use_assets" in res["summary"]:
                     used_cnt = int(
-                        res["summary"].get("digunakan", res["summary"].get("in_use_assets", 0))
-                        or 0
+                        res["summary"].get("digunakan", res["summary"].get("in_use_assets", 0)) or 0
                     )
                     merged_summary["digunakan"] = used_cnt
                     merged_summary["in_use_percent"] = (
@@ -964,60 +964,18 @@ class AssetState(rx.State):
     # --- EVENT HANDLERS: DYNAMIC FORM MODAL ---
 
     def _init_default_attributes(self, kategori: str) -> None:
-        if kategori in ("PC", "Server"):
-            jenis_default = (
-                "Server"
-                if kategori == "Server"
-                else (self.active_tab if self.active_tab in MASTER_JENIS_PC else "Operasional")
-            )
-            self.form_attributes = {
-                "jenis": jenis_default,
-                "os": "Windows 11 Pro" if kategori == "PC" else "Ubuntu Server 24.04 LTS",
-                "ram": "16 GB DDR4",
-                "vga": "",
-                "cpu": "",
-                "mainboard": "",
-                "hdd_ssd": "",
-                "monitor": "",
-                "keyboard": "",
-                "mouse": "",
-            }
-        elif kategori == "Monitor":
-            self.form_attributes = {
-                "merk": "LG",
-                "tipe_model": "",
-                "ukuran_layar": "24",
-                "resolusi_layar": "1920 × 1080",
-            }
-            self.form_konektivitas = ["HDMI"]
-        elif kategori in ("Mobil", "Motor"):
-            self.form_attributes = {
-                "nomor_polisi": "",
-                "nomor_rangka": "",
-                "nomor_mesin": "",
-                "masa_pajak": "2027-06-01",
-                "masa_stnk": "2030-06-01",
-            }
-        elif kategori == "AC":
-            self.form_attributes = {
-                "kapasitas_pk": "1 PK",
-                "jenis_freon": "R32",
-            }
-        elif kategori in ("Meja", "Kursi", "Lemari"):
-            self.form_attributes = {
-                "material": "Kayu & Besi",
-                "dimensi": "120 x 60 cm",
-            }
-        elif kategori == "UPS":
-            self.form_attributes = {
-                "kapasitas_va": "650",
-                "kapasitas_watt": "",
-                "jenis_aki": "Satu Aki",
-                "beban_perangkat": "",
-            }
-        else:
-            self.form_attributes = {}
-            self.form_konektivitas = []
+        """Membangun field spesifikasi otomatis berdasarkan category_config.py"""
+        cfg = get_config_for_category_name(kategori)
+        attrs: dict[str, Any] = {}
+        if cfg:
+            for f in cfg["fields"]:
+                if f["type"] == "multiselect":
+                    attrs[f["key"]] = []
+                elif f["type"] == "select":
+                    attrs[f["key"]] = f.get("options", [""])[0] if f.get("options") else ""
+                else:
+                    attrs[f["key"]] = ""
+        self.form_attributes = attrs
 
     @rx.event
     def open_add_modal(self) -> None:
@@ -1084,10 +1042,10 @@ class AssetState(rx.State):
         self.form_catatan = "" if cat_val == "—" else cat_val
 
         attrs: dict[str, Any] = item.get("attributes") or {}
-        str_attrs: dict[str, str] = {}
+        str_attrs: dict[str, Any] = {}
         for k, v in attrs.items():
-            if k == "konektivitas" and isinstance(v, list):
-                self.form_konektivitas = [str(x) for x in v]
+            if isinstance(v, list):
+                str_attrs[k] = [str(x) for x in v]
             else:
                 str_attrs[k] = "" if str(v) == "—" else str(v)
         self.form_attributes = str_attrs
@@ -1209,13 +1167,6 @@ class AssetState(rx.State):
         updated[key] = val
         self.form_attributes = updated
 
-    @rx.event
-    def toggle_form_konektivitas(self, port: str, _checked: Any = None) -> None:
-        if port in self.form_konektivitas:
-            self.form_konektivitas = [p for p in self.form_konektivitas if p != port]
-        else:
-            self.form_konektivitas = [*self.form_konektivitas, port]
-
     def _validate_and_build_payload(self) -> dict[str, Any] | None:
         """Validasi field inti + field dinamis kategori sesuai aturan bisnis."""
         self.form_error = ""
@@ -1241,28 +1192,26 @@ class AssetState(rx.State):
             for f_def in cfg["fields"]:
                 k = f_def["key"]
                 if f_def["type"] == "multiselect":
-                    if f_def["required"] and not self.form_konektivitas:
-                        self.form_error = f"Pilih minimal satu {f_def['label']}."
+                    val_list = attrs.get(k, [])
+                    if f_def["required"] and not val_list:
+                        self.form_error = f"Pilih minimal satu opsi untuk {f_def['label']}."
                         return None
-                    attrs[k] = list(self.form_konektivitas)
                 elif f_def["required"] and not str(attrs.get(k, "")).strip():
                     self.form_error = f"Field '{f_def['label']}' wajib diisi."
                     return None
 
-        if kat == "Monitor":
-            merk = str(attrs.get("merk", "")).strip()
-            res = str(attrs.get("resolusi_layar", "")).strip()
-            if merk and merk not in self.custom_merk_options:
-                self.custom_merk_options = [*self.custom_merk_options, merk]
-            if res and res not in self.custom_resolusi_options:
-                self.custom_resolusi_options = [*self.custom_resolusi_options, res]
-
+        # Auto-name jika dikosongkan (Bisa diterapkan untuk semua aset)
         nama_final = self.form_nama_aset.strip()
-        if kat == "Monitor" and not nama_final:
-            merk = str(attrs.get("merk", "")).strip()
-            tipe = str(attrs.get("tipe_model", "")).strip()
-            ukuran = format_ukuran_layar(attrs.get("ukuran_layar", ""))
-            nama_final = f"{merk} {tipe} {ukuran}".strip()
+        if not nama_final:
+            if kat == "Monitor":
+                merk = str(attrs.get("merk", "")).strip()
+                ukuran = format_ukuran_layar(attrs.get("ukuran_layar", ""))
+                nama_final = f"Monitor {merk} {ukuran}".strip()
+            elif kat == "Keyboard & Mouse":
+                merk = str(attrs.get("merk", "")).strip()
+                nama_final = f"KBM {merk}".strip()
+            else:
+                nama_final = f"{kat} {self.form_id_aset}"
 
         return {
             "nama_aset": nama_final,
@@ -1606,9 +1555,7 @@ class AssetState(rx.State):
         self.comp_modal_warning = str(prev.get("warning") or "")
 
     @rx.event
-    async def open_move_component_modal(
-        self, comp_id: str, action: str
-    ) -> None:
+    async def open_move_component_modal(self, comp_id: str, action: str) -> None:
         all_comps = [*self.comp_installed_list, *self.comp_spare_list]
         target = next((c for c in all_comps if c.get("id_aset") == comp_id), None)
         if not target:

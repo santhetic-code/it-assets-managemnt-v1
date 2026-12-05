@@ -188,7 +188,21 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                         is_mobile=is_mobile,
                         indented=True,
                     )
-                    for cfg in pinned_categories
+                    for cfg in pinned_categories[:7]  # 7 menu pertama (IT)
+                ],
+            ),
+            _sidebar_group(
+                "Aset Umum & Fasilitas",
+                *[
+                    _nav_link_item(
+                        cfg["name"],
+                        f"/assets?category={cfg['slug']}",
+                        None,
+                        badge_count=AssetState.sidebar_counts[cfg["slug"]],
+                        is_mobile=is_mobile,
+                        indented=True,
+                    )
+                    for cfg in pinned_categories[7:]  # Sisa menu (AC, CCTV, dll)
                 ],
             ),
             _sidebar_group(

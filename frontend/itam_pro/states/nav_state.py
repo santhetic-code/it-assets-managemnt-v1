@@ -38,7 +38,13 @@ class NavState(rx.State):
         if path.startswith("/assets/c/"):
             cat = path.split("/assets/c/", 1)[1].strip("/").lower()
             path = "/assets"
-        if path == "/assets" and cat in ("pc", "server", "monitor", "ups"):
+
+        # Cek apakah kategori ada di 13 slug kita
+        valid_slugs = [
+            "komputer", "laptop", "monitor", "keyboard-mouse", "ssd-hdd",
+            "ram", "ups", "ac", "cctv", "kendaraan", "furnitur", "jaringan", "lainnya"
+        ]
+        if path == "/assets" and cat in valid_slugs:
             return f"/assets?category={cat}"
         return path
 

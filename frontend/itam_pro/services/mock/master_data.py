@@ -4,18 +4,18 @@ Nantinya disinkronkan dengan tabel master di Backend PostgreSQL.
 """
 
 MASTER_KATEGORI: list[str] = [
-    "PC",
-    "Server",
-    "Monitor",
-    "UPS",
-    "Keyboard",
-    "Mouse",
-    "SSD",
-    "RAM",
+    "Komputer",
     "Laptop",
-    "Router",
-    "HDD",
-    "Komponen PC",
+    "Monitor",
+    "Keyboard & Mouse",
+    "SSD & HDD",
+    "RAM",
+    "UPS",
+    "AC",
+    "CCTV",
+    "Kendaraan",
+    "Furnitur",
+    "Jaringan",
     "Lainnya",
 ]
 
@@ -25,12 +25,10 @@ MASTER_KEPEMILIKAN: list[str] = [
 ]
 
 MASTER_LOKASI: list[str] = [
-    "Kantor Blok 14",
-    "Kantor Blok 13",
-    "Kantor Blok 12",
-    "Ruko",
-    "Mess Blok 12 Office",
-    "Mess Blok 12",
+    "Blok 12",
+    "Blok 13",
+    "Blok 14",
+    "Ruko Konter",
 ]
 
 MASTER_KONDISI: list[str] = [
