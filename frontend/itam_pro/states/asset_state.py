@@ -329,11 +329,11 @@ class AssetState(rx.State):
 
     @rx.var(cache=True)
     def in_use_percent(self) -> int:
-        pct = int(self.summary_counts.get("in_use_percent", 0) or 0)
+        pct = self.summary_counts.get("in_use_percent", 0) or 0
         if pct > 0:
             return min(100, pct)
-        tot = int(self.summary_counts.get("total", 0) or 0)
-        used = int(self.summary_counts.get("digunakan", 0) or 0)
+        tot = self.summary_counts.get("total", 0) or 0
+        used = self.summary_counts.get("digunakan", 0) or 0
         return round((used / tot) * 100) if tot > 0 else 0
 
     @rx.var(cache=True)
