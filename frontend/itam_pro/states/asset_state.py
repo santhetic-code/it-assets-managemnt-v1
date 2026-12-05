@@ -965,6 +965,8 @@ class AssetState(rx.State):
 
     def _init_default_attributes(self, kategori: str) -> None:
         """Membangun field spesifikasi otomatis berdasarkan category_config.py"""
+        from itam_pro.services.category_config import get_config_for_category_name
+
         cfg = get_config_for_category_name(kategori)
         attrs: dict[str, Any] = {}
         if cfg:
@@ -972,7 +974,10 @@ class AssetState(rx.State):
                 if f["type"] == "multiselect":
                     attrs[f["key"]] = []
                 elif f["type"] == "select":
-                    attrs[f["key"]] = f.get("options", [""])[0] if f.get("options") else ""
+                    # Hanya pilih opsi pertama jika field wajib (required)
+                    attrs[f["key"]] = (
+                        f.get("options", [""])[0] if f.get("required") and f.get("options") else ""
+                    )
                 else:
                     attrs[f["key"]] = ""
         self.form_attributes = attrs

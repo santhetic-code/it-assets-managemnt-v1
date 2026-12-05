@@ -256,11 +256,6 @@ def _compute_counts_and_summary(
         if a.purchase_item_id is None:
             summary["belum_terhubung_pembelian"] += 1
 
-    pc_laptop_count = tab_counts.get("PC", 0) + tab_counts.get("Laptop", 0)
-    server_count = tab_counts.get("Server", 0)
-    monitor_count = tab_counts.get("Monitor", 0)
-    ups_count = tab_counts.get("UPS", 0)
-
     tab_counts["Operasional"] = sum(
         1
         for a in all_assets
@@ -275,16 +270,18 @@ def _compute_counts_and_summary(
 
     category_counts: dict[str, int] = {
         "all": total_all,
-        "pc": pc_laptop_count,
-        "server": server_count,
-        "monitor": monitor_count,
-        "ups": ups_count,
-        "perangkat-it": tab_counts.get("Perangkat IT", 0),
-        "komponen-periferal": tab_counts.get("Komponen & Periferal", 0),
-        "jaringan": tab_counts.get("Jaringan", 0),
+        "komputer": tab_counts.get("Komputer", 0),
+        "laptop": tab_counts.get("Laptop", 0),
+        "monitor": tab_counts.get("Monitor", 0),
+        "keyboard-mouse": tab_counts.get("Keyboard & Mouse", 0),
+        "ssd-hdd": tab_counts.get("SSD & HDD", 0),
+        "ram": tab_counts.get("RAM", 0),
+        "ups": tab_counts.get("UPS", 0),
+        "ac": tab_counts.get("AC", 0),
+        "cctv": tab_counts.get("CCTV", 0),
         "kendaraan": tab_counts.get("Kendaraan", 0),
-        "peralatan-kantor": tab_counts.get("Peralatan Kantor", 0),
         "furnitur": tab_counts.get("Furnitur", 0),
+        "jaringan": tab_counts.get("Jaringan", 0),
         "lainnya": tab_counts.get("Lainnya", 0),
     }
 
@@ -486,17 +483,23 @@ def list_assets(
         category_counts=category_counts,
         group_counts={
             "all": summary["total"],
-            "perangkat-it": category_counts.get("perangkat-it", 0),
-            "komponen-periferal": category_counts.get("komponen-periferal", 0),
-            "jaringan": category_counts.get("jaringan", 0),
+            "komputer": category_counts.get("komputer", 0),
+            "laptop": category_counts.get("laptop", 0),
+            "monitor": category_counts.get("monitor", 0),
+            "keyboard-mouse": category_counts.get("keyboard-mouse", 0),
+            "ssd-hdd": category_counts.get("ssd-hdd", 0),
+            "ram": category_counts.get("ram", 0),
+            "ups": category_counts.get("ups", 0),
+            "ac": category_counts.get("ac", 0),
+            "cctv": category_counts.get("cctv", 0),
             "kendaraan": category_counts.get("kendaraan", 0),
-            "peralatan-kantor": category_counts.get("peralatan-kantor", 0),
             "furnitur": category_counts.get("furnitur", 0),
+            "jaringan": category_counts.get("jaringan", 0),
             "lainnya": category_counts.get("lainnya", 0),
         },
         subcategory_counts={
-            "pc": category_counts.get("pc", 0),
-            "server": category_counts.get("server", 0),
+            "komputer": category_counts.get("komputer", 0),
+            "laptop": category_counts.get("laptop", 0),
             "monitor": category_counts.get("monitor", 0),
             "ups": category_counts.get("ups", 0),
         },

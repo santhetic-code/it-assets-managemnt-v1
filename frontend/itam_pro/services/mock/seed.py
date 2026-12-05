@@ -794,39 +794,23 @@ def find_sn_duplicate(sn_pid: str, exclude_id: str = "") -> str | None:
 
 
 def get_mock_category_counts() -> dict[str, int]:
-    """Hitung jumlah unit untuk Semua Aset, PC & Laptop (33), Server (16), Monitor (4), UPS (24)."""
-    counts: dict[str, int] = {
+    """Hitung jumlah unit untuk 13 Kategori Aset Baru."""
+    return {
         "all": len(MOCK_ASSETS),
-        "pc": sum(1 for a in MOCK_ASSETS if a.get("kategori") in ("PC", "Laptop")),
-        "server": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Server"),
+        "komputer": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Komputer"),
+        "laptop": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Laptop"),
         "monitor": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Monitor"),
+        "keyboard-mouse": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Keyboard & Mouse"),
+        "ssd-hdd": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "SSD & HDD"),
+        "ram": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "RAM"),
         "ups": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "UPS"),
-        "perangkat-it": sum(
-            1
-            for a in MOCK_ASSETS
-            if a.get("kategori") in ("PC", "Laptop", "Server", "Monitor", "UPS")
-        ),
-        "komponen-periferal": sum(
-            1
-            for a in MOCK_ASSETS
-            if a.get("kategori")
-            in ("RAM", "SSD", "HDD", "SSD/HDD", "VGA", "PSU", "Keyboard", "Mouse")
-        ),
-        "jaringan": sum(
-            1
-            for a in MOCK_ASSETS
-            if a.get("kategori") in ("Router", "Router/Switch", "Access Point", "CCTV", "Jaringan")
-        ),
-        "kendaraan": sum(
-            1 for a in MOCK_ASSETS if a.get("kategori") in ("Mobil", "Motor", "Kendaraan")
-        ),
-        "peralatan-kantor": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "AC"),
-        "furnitur": sum(
-            1 for a in MOCK_ASSETS if a.get("kategori") in ("Meja", "Kursi", "Lemari", "Furnitur")
-        ),
-        "lainnya": sum(1 for a in MOCK_ASSETS if a.get("kategori") in ("Lainnya", "Aset lain")),
+        "ac": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "AC"),
+        "cctv": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "CCTV"),
+        "kendaraan": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Kendaraan"),
+        "furnitur": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Furnitur"),
+        "jaringan": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Jaringan"),
+        "lainnya": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Lainnya"),
     }
-    return counts
 
 
 _GROUP_CATEGORY_MAP: dict[str, tuple[str, ...]] = {
@@ -1003,10 +987,10 @@ def query_mock_assets(
         "category_counts": cat_counts,
         "group_counts": cat_counts,
         "subcategory_counts": {
-            "pc": cat_counts["pc"],
-            "server": cat_counts["server"],
-            "monitor": cat_counts["monitor"],
-            "ups": cat_counts["ups"],
+            "pc": cat_counts.get("komputer", 0) + cat_counts.get("laptop", 0),
+            "server": cat_counts.get("server", 0),
+            "monitor": cat_counts.get("monitor", 0),
+            "ups": cat_counts.get("ups", 0),
         },
         "summary": {
             "total": total_all,

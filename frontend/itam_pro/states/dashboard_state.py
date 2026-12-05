@@ -216,9 +216,7 @@ class DashboardState(rx.State):
             if "in_use_percent" in kpis
             else (round((in_use / total_assets) * 100) if total_assets > 0 else 0)
         )
-        overdue_maint = _safe_int(
-            kpis.get("overdue_maintenance", kpis.get("in_maintenance", 0))
-        )
+        overdue_maint = _safe_int(kpis.get("overdue_maintenance", kpis.get("in_maintenance", 0)))
         warranty_30d = _safe_int(kpis.get("expiring_warranty_30d", 0))
         power_kw = float(kpis.get("server_power_kw", 0.0) or 0.0)
         energy_kwh = round(float(kpis.get("server_energy_kwh_month", 0) or 0))
@@ -418,10 +416,19 @@ class DashboardState(rx.State):
                 }
                 asset_st.sidebar_counts = {
                     "all": total_assets,
-                    "pc": cat_map.get("pc", 0),
-                    "server": cat_map.get("server", 0),
+                    "komputer": cat_map.get("komputer", 0),
+                    "laptop": cat_map.get("laptop", 0),
                     "monitor": cat_map.get("monitor", 0),
+                    "keyboard-mouse": cat_map.get("keyboard-mouse", 0),
+                    "ssd-hdd": cat_map.get("ssd-hdd", 0),
+                    "ram": cat_map.get("ram", 0),
                     "ups": cat_map.get("ups", 0),
+                    "ac": cat_map.get("ac", 0),
+                    "cctv": cat_map.get("cctv", 0),
+                    "kendaraan": cat_map.get("kendaraan", 0),
+                    "furnitur": cat_map.get("furnitur", 0),
+                    "jaringan": cat_map.get("jaringan", 0),
+                    "lainnya": cat_map.get("lainnya", 0),
                 }
             except Exception:
                 pass

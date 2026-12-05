@@ -709,7 +709,7 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
             "key": "kapasitas_watt",
             "header": "KAPASITAS (W)",
             "width": "140px",
-            "render_type": "inline_number",
+            "render_type": "text",
         },
         "id_pc_terhubung": {
             "key": "id_pc_terhubung",
@@ -801,16 +801,6 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
                 }
             )
 
-    # Selalu sisipkan tombol Aksi di ujung kanan
-    result.append(
-        {
-            "key": "aksi",
-            "header": "",
-            "width": "60px",
-            "render_type": "action_menu",
-            "sticky_right": True,
-        }
-    )
     return result
 
 

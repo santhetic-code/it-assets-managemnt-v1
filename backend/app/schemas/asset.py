@@ -8,8 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.master_data import (
     ASSET_CONDITIONS,
     ASSET_STATUSES,
-    CATEGORY_PREFIXES,
-    CATEGORY_TREE,
     LOCATION_ALIASES,
     LOCATIONS,
     normalize_asset_condition,
@@ -38,7 +36,23 @@ def _validate_category(val: str) -> str:
     cleaned = val.strip()
     if not cleaned:
         raise ValueError("Kategori aset wajib diisi")
-    valid_map = {k.lower(): k for k in CATEGORY_PREFIXES if k.lower() != "kendaraan"}
+
+    valid_categories = [
+        "Komputer",
+        "Laptop",
+        "Monitor",
+        "Keyboard & Mouse",
+        "SSD & HDD",
+        "RAM",
+        "UPS",
+        "AC",
+        "CCTV",
+        "Kendaraan",
+        "Furnitur",
+        "Jaringan",
+        "Lainnya",
+    ]
+    valid_map = {k.lower(): k for k in valid_categories}
     if cleaned.lower() not in valid_map:
         raise ValueError(f"Kategori '{cleaned}' tidak valid")
     return valid_map[cleaned.lower()]
@@ -111,13 +125,17 @@ def _derive_asset_jenis(asset: Asset, extra: dict[str, Any]) -> str:
 
 def _resolve_category_group(kategori: str) -> str:
     clean = (kategori or "").strip().lower()
-    for grp in CATEGORY_TREE:
-        if grp["nama"].lower() == clean or grp["slug"] == clean:
-            return grp["nama"]
-        for sub in grp.get("children", []):
-            if sub["nama"].lower() == clean or sub["kode"].lower() == clean:
-                return grp["nama"]
-    return "Perangkat IT"
+    if clean in ("komputer", "laptop", "monitor", "keyboard & mouse", "ssd & hdd", "ram", "ups"):
+        return "Perangkat IT"
+    if clean == "jaringan":
+        return "Jaringan"
+    if clean == "kendaraan":
+        return "Kendaraan"
+    if clean in ("ac", "cctv"):
+        return "Fasilitas & Keamanan"
+    if clean == "furnitur":
+        return "Furnitur"
+    return "Lainnya"
 
 
 class AssetCreate(BaseModel):

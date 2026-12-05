@@ -3,7 +3,7 @@ Halaman Tunggal Generik Inventaris Aset ITAM Pro (Tahap 6c-1).
 Melayani route `/assets` (Semua Aset) dan `/assets/c/[slug]` (View per Kategori).
 """
 
-from typing import Any
+from typing import Any, cast
 
 import reflex as rx
 
@@ -27,6 +27,22 @@ from itam_pro.components.ui import (
 from itam_pro.services.category_config import build_table_columns_for_slug
 from itam_pro.states.asset_state import AssetState
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Space
+
+# Generate daftar kolom statis untuk setiap 13 kategori saat kompilasi
+COLS_ALL = build_table_columns_for_slug("")
+COLS_KOMPUTER = build_table_columns_for_slug("komputer")
+COLS_LAPTOP = build_table_columns_for_slug("laptop")
+COLS_MONITOR = build_table_columns_for_slug("monitor")
+COLS_KBM = build_table_columns_for_slug("keyboard-mouse")
+COLS_SSD_HDD = build_table_columns_for_slug("ssd-hdd")
+COLS_RAM = build_table_columns_for_slug("ram")
+COLS_UPS = build_table_columns_for_slug("ups")
+COLS_AC = build_table_columns_for_slug("ac")
+COLS_CCTV = build_table_columns_for_slug("cctv")
+COLS_KENDARAAN = build_table_columns_for_slug("kendaraan")
+COLS_FURNITUR = build_table_columns_for_slug("furnitur")
+COLS_JARINGAN = build_table_columns_for_slug("jaringan")
+COLS_LAINNYA = build_table_columns_for_slug("lainnya")
 
 
 def _inventory_header() -> rx.Component:
@@ -117,13 +133,14 @@ def _four_kpi_cards_row() -> rx.Component:
 
 def _filter_bar_by_slug() -> rx.Component:
     """Bangun Pill Filter Bar sederhana tanpa Atur Kolom."""
-    def _build_bar(placeholder: str, selects: list[PillSelectConfig]) -> rx.Component:
+
+    def _build_bar(placeholder: str, selects: list[PillSelectConfig] | list[Any]) -> rx.Component:
         return pill_filter_bar(
             search_placeholder=placeholder,
             search_value=AssetState.search_query,
             on_search_change=AssetState.set_search_query,
             search_width="270px",
-            selects=selects,
+            selects=cast(list[Any], selects),  # Type cast untuk memuaskan Pyright
             on_reset=AssetState.reset_filters,
             right_slot=rx.text(
                 AssetState.result_count_label,
@@ -148,34 +165,57 @@ def _filter_bar_by_slug() -> rx.Component:
             "on_change": AssetState.set_status_filter,
         },
     ]
-
     return _build_bar("Cari ID aset, nama, SN/PID...", default_selects)
 
 
 def _table_by_slug() -> rx.Component:
-    return reusable_data_table(
-        columns=build_table_columns_for_slug(AssetState.current_slug),
-        rows=AssetState.items,
-        id_key="id_aset",
-        selected_ids=AssetState.selected_ids,
-        active_row_id=AssetState.active_asset_id,
-        all_selected=AssetState.all_current_selected,
-        is_loading=AssetState.is_loading,
-        on_toggle_all=AssetState.toggle_select_all,
-        on_toggle_row=AssetState.toggle_row_selection,
-        on_row_click=AssetState.open_asset_detail_page,
-        on_edit_row=AssetState.open_edit_modal,
-        on_duplicate_row=AssetState.open_duplicate_modal,
-        on_delete_row=AssetState.confirm_delete_asset,
-        on_reset_filter=AssetState.reset_filters,
-        sort_by=AssetState.sort_by,
-        sort_dir=AssetState.sort_dir,
-        on_sort=AssetState.toggle_sort,
-        hidden_columns=AssetState.hidden_columns,
-        empty_message=AssetState.empty_state_title,
-        empty_subtitle=AssetState.empty_state_subtitle,
-        empty_action_label=AssetState.empty_state_action_label,
-        on_empty_action=AssetState.reset_filters,
+    """Render tabel dengan rx.match agar list kolom dievaluasi dengan aman."""
+
+    def _build_table(cols: list[Any]) -> rx.Component:
+        return reusable_data_table(
+            columns=cols,
+            rows=AssetState.items,
+            id_key="id_aset",
+            selected_ids=AssetState.selected_ids,
+            active_row_id=AssetState.active_asset_id,
+            all_selected=AssetState.all_current_selected,
+            is_loading=AssetState.is_loading,
+            on_toggle_all=AssetState.toggle_select_all,
+            on_toggle_row=AssetState.toggle_row_selection,
+            on_row_click=AssetState.open_asset_detail_page,
+            on_edit_row=AssetState.open_edit_modal,
+            on_duplicate_row=AssetState.open_duplicate_modal,
+            on_delete_row=AssetState.confirm_delete_asset,
+            on_reset_filter=AssetState.reset_filters,
+            sort_by=AssetState.sort_by,
+            sort_dir=AssetState.sort_dir,
+            on_sort=AssetState.toggle_sort,
+            hidden_columns=AssetState.hidden_columns,
+            empty_message=AssetState.empty_state_title,
+            empty_subtitle=AssetState.empty_state_subtitle,
+            empty_action_label=AssetState.empty_state_action_label,
+            on_empty_action=AssetState.reset_filters,
+        )
+
+    return cast(
+        rx.Component,
+        rx.match(
+            AssetState.current_slug,
+            ("komputer", _build_table(COLS_KOMPUTER)),
+            ("laptop", _build_table(COLS_LAPTOP)),
+            ("monitor", _build_table(COLS_MONITOR)),
+            ("keyboard-mouse", _build_table(COLS_KBM)),
+            ("ssd-hdd", _build_table(COLS_SSD_HDD)),
+            ("ram", _build_table(COLS_RAM)),
+            ("ups", _build_table(COLS_UPS)),
+            ("ac", _build_table(COLS_AC)),
+            ("cctv", _build_table(COLS_CCTV)),
+            ("kendaraan", _build_table(COLS_KENDARAAN)),
+            ("furnitur", _build_table(COLS_FURNITUR)),
+            ("jaringan", _build_table(COLS_JARINGAN)),
+            ("lainnya", _build_table(COLS_LAINNYA)),
+            _build_table(COLS_ALL),
+        ),
     )
 
 
