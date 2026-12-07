@@ -405,7 +405,7 @@ class AssetState(rx.State):
 
     @rx.var(cache=True)
     def category_kpi_data(self) -> dict[str, Any]:
-        """Hitung metrik KPI Card spesifik untuk masing-masing dari 13 menu aset."""
+        """Hitung metrik KPI Card dengan kartu utama hero biru ber-progress untuk 13 menu aset."""
         slug = self.current_slug
         rows = self.items or []
         tc = self.tab_counts or {}
@@ -416,20 +416,25 @@ class AssetState(rx.State):
             ops = tc.get("Operasional", 0)
             srv = tc.get("Server", 0)
             bkp = tc.get("Backup", 0)
+            tot_pc = ops + srv + bkp or cat_total
+            pct = round((ops / tot_pc) * 100) if tot_pc > 0 else 0
             return {
-                "count": 4,
-                "c1_label": "TOTAL UNIT KOMPUTER",
-                "c1_val": str(ops + srv + bkp or cat_total),
-                "c1_sub": "seluruh PC, Server & Backup",
-                "c2_label": "PC OPERASIONAL",
-                "c2_val": str(ops),
-                "c2_sub": "digunakan kerja harian",
-                "c3_label": "UNIT SERVER",
-                "c3_val": str(srv),
-                "c3_sub": "server fisik aktif",
-                "c4_label": "TOTAL PC BACKUP",
-                "c4_val": str(bkp),
-                "c4_sub": "unit cadangan siap pakai",
+                "hero_label": "TOTAL KOMPUTER",
+                "hero_val": str(tot_pc),
+                "hero_sub": "seluruh PC, Server & Backup",
+                "hero_pct": pct,
+                "hero_pct_cap": "operasional",
+                "hero_link": "Lihat semua PC →",
+                "count": 3,
+                "c1_label": "PC OPERASIONAL",
+                "c1_val": str(ops),
+                "c1_sub": "digunakan kerja harian",
+                "c2_label": "UNIT SERVER",
+                "c2_val": str(srv),
+                "c2_sub": "server fisik aktif",
+                "c3_label": "TOTAL PC BACKUP",
+                "c3_val": str(bkp),
+                "c3_sub": "unit cadangan siap pakai",
             }
         if slug == "laptop":
             users = [
@@ -437,285 +442,266 @@ class AssetState(rx.State):
                 for r in rows
                 if str(r.get("digunakan_oleh", "")).strip() not in ("", "—", "-")
             ]
-            locs = sorted(
-                {
-                    str(r.get("lokasi", "")).strip()
-                    for r in rows
-                    if str(r.get("lokasi", "")).strip() not in ("", "—", "-")
-                }
-            )
+            pct = 100 if cat_total > 0 else 0
             return {
-                "count": 3,
-                "c1_label": "TOTAL UNIT",
-                "c1_val": str(cat_total),
-                "c1_sub": "unit laptop terdaftar",
-                "c2_label": "PENGGUNA AKTIF",
-                "c2_val": str(len(users)),
-                "c2_sub": ", ".join(users[:3]) if users else "belum ada pemegang",
-                "c3_label": "LOKASI PENEMPATAN",
-                "c3_val": " & ".join(locs[:2]) if locs else "—",
-                "c3_sub": f"tersebar di {len(locs)} lokasi" if locs else "belum diatur",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL LAPTOP",
+                "hero_val": str(cat_total),
+                "hero_sub": "unit laptop terdaftar",
+                "hero_pct": pct,
+                "hero_pct_cap": "aktif",
+                "hero_link": "Lihat semua Laptop →",
+                "count": 2,
+                "c1_label": "PENGGUNA AKTIF",
+                "c1_val": str(len(users)),
+                "c1_sub": ", ".join(users[:2]) if users else "belum ada pemegang",
+                "c2_label": "LOKASI PENEMPATAN",
+                "c2_val": str(len({str(r.get('lokasi', '')) for r in rows})),
+                "c2_sub": "sebaran area kantor",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "monitor":
             used = tc.get("Digunakan", 0)
             bkp = tc.get("Tidak Digunakan", 0)
-            hdmi_cnt = sum(
-                1
-                for r in rows
-                if "HDMI" in (r.get("konektivitas") or [])
-            )
+            tot = used + bkp or cat_total
+            pct = round((used / tot) * 100) if tot > 0 else 0
+            hdmi_cnt = sum(1 for r in rows if "HDMI" in (r.get("konektivitas") or []))
             return {
-                "count": 4,
-                "c1_label": "TOTAL MONITOR",
-                "c1_val": str(used + bkp or cat_total),
-                "c1_sub": "keseluruhan unit monitor",
-                "c2_label": "MONITOR DIGUNAKAN",
-                "c2_val": str(used),
-                "c2_sub": "status Digunakan",
-                "c3_label": "STOK BACKUP",
-                "c3_val": str(bkp),
-                "c3_sub": "tidak digunakan / backup",
-                "c4_label": "KONEKTIVITAS UTAMA",
-                "c4_val": f"{hdmi_cnt} HDMI",
-                "c4_sub": "port dominan pada tab aktif",
+                "hero_label": "TOTAL MONITOR",
+                "hero_val": str(tot),
+                "hero_sub": "keseluruhan unit monitor",
+                "hero_pct": pct,
+                "hero_pct_cap": "digunakan",
+                "hero_link": "Lihat semua Monitor →",
+                "count": 3,
+                "c1_label": "MONITOR DIGUNAKAN",
+                "c1_val": str(used),
+                "c1_sub": "status Digunakan",
+                "c2_label": "STOK BACKUP",
+                "c2_val": str(bkp),
+                "c2_sub": "tidak digunakan / backup",
+                "c3_label": "PORT HDMI",
+                "c3_val": str(hdmi_cnt),
+                "c3_sub": "konektivitas utama",
             }
         if slug == "keyboard-mouse":
             used = tc.get("Digunakan", 0)
             bkp = tc.get("Tidak Digunakan", 0)
+            tot = used + bkp or cat_total
+            pct = round((used / tot) * 100) if tot > 0 else 0
             return {
-                "count": 3,
-                "c1_label": "TOTAL PERANGKAT",
-                "c1_val": str(used + bkp or cat_total),
-                "c1_sub": "set/unit Keyboard & Mouse",
-                "c2_label": "SEDANG DIGUNAKAN",
-                "c2_val": str(used),
-                "c2_sub": "berstatus Digunakan",
-                "c3_label": "STOK BACKUP",
-                "c3_val": str(bkp),
-                "c3_sub": "cadangan pergantian cepat",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL KBM",
+                "hero_val": str(tot),
+                "hero_sub": "set/unit Keyboard & Mouse",
+                "hero_pct": pct,
+                "hero_pct_cap": "digunakan",
+                "hero_link": "Lihat semua KBM →",
+                "count": 2,
+                "c1_label": "SEDANG DIGUNAKAN",
+                "c1_val": str(used),
+                "c1_sub": "berstatus Digunakan",
+                "c2_label": "STOK BACKUP",
+                "c2_val": str(bkp),
+                "c2_sub": "cadangan pergantian cepat",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "ssd-hdd":
             used = tc.get("Digunakan", 0)
             bkp = tc.get("Tidak Digunakan", 0)
+            tot = used + bkp or cat_total
+            pct = round((used / tot) * 100) if tot > 0 else 0
             return {
-                "count": 3,
-                "c1_label": "TOTAL PENYIMPANAN",
-                "c1_val": str(used + bkp or cat_total),
-                "c1_sub": "total unit SSD & HDD",
-                "c2_label": "TERPASANG DI PC",
-                "c2_val": str(used),
-                "c2_sub": "terhubung ke ID Komputer",
-                "c3_label": "STOK BACKUP (KOSONG)",
-                "c3_val": str(bkp),
-                "c3_sub": "tersedia di gudang / blok",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL SSD & HDD",
+                "hero_val": str(tot),
+                "hero_sub": "total unit penyimpanan",
+                "hero_pct": pct,
+                "hero_pct_cap": "terpasang",
+                "hero_link": "Lihat semua Penyimpanan →",
+                "count": 2,
+                "c1_label": "TERPASANG DI PC",
+                "c1_val": str(used),
+                "c1_sub": "terhubung ke ID Komputer",
+                "c2_label": "STOK BACKUP",
+                "c2_val": str(bkp),
+                "c2_sub": "tersedia di blok / gudang",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "ram":
             used = tc.get("Digunakan", 0)
             bkp = tc.get("Tidak Digunakan", 0)
+            tot = used + bkp or cat_total
+            pct = round((used / tot) * 100) if tot > 0 else 0
             return {
-                "count": 3,
-                "c1_label": "TOTAL KEPING RAM",
-                "c1_val": str(used + bkp or cat_total),
-                "c1_sub": "keseluruhan keping terdaftar",
-                "c2_label": "RAM TERPASANG",
-                "c2_val": str(used),
-                "c2_sub": "berstatus Digunakan pada PC",
-                "c3_label": "STOK BACKUP",
-                "c3_val": str(bkp),
-                "c3_sub": "tidak digunakan / backup",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL KEPING RAM",
+                "hero_val": str(tot),
+                "hero_sub": "keseluruhan keping terdaftar",
+                "hero_pct": pct,
+                "hero_pct_cap": "terpasang",
+                "hero_link": "Lihat semua RAM →",
+                "count": 2,
+                "c1_label": "RAM TERPASANG",
+                "c1_val": str(used),
+                "c1_sub": "berstatus Digunakan pada PC",
+                "c2_label": "STOK BACKUP",
+                "c2_val": str(bkp),
+                "c2_sub": "tidak digunakan / backup",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "ups":
             used = tc.get("Digunakan", 0)
             bkp = tc.get("Tidak Digunakan", 0)
+            tot = used + bkp or cat_total
+            pct = round((used / tot) * 100) if tot > 0 else 0
             return {
-                "count": 3,
-                "c1_label": "TOTAL UNIT UPS",
-                "c1_val": str(used + bkp or cat_total),
-                "c1_sub": "keseluruhan perangkat UPS",
-                "c2_label": "UPS AKTIF (TERHUBUNG PC)",
-                "c2_val": str(used),
-                "c2_sub": "berstatus Digunakan",
-                "c3_label": "STOK UPS BACKUP",
-                "c3_val": str(bkp),
-                "c3_sub": "tidak digunakan / backup",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL UNIT UPS",
+                "hero_val": str(tot),
+                "hero_sub": "keseluruhan perangkat UPS",
+                "hero_pct": pct,
+                "hero_pct_cap": "aktif",
+                "hero_link": "Lihat semua UPS →",
+                "count": 2,
+                "c1_label": "UPS AKTIF (TERHUBUNG PC)",
+                "c1_val": str(used),
+                "c1_sub": "berstatus Digunakan",
+                "c2_label": "STOK BACKUP",
+                "c2_val": str(bkp),
+                "c2_sub": "tidak digunakan / backup",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "ac":
             return {
-                "count": 3,
-                "c1_label": "TOTAL UNIT AC",
-                "c1_val": str(cat_total),
-                "c1_sub": "seluruh gedung / ruko",
-                "c2_label": "PERLU CLEANING SEGERA",
+                "hero_label": "TOTAL UNIT AC",
+                "hero_val": str(cat_total),
+                "hero_sub": "seluruh gedung / ruko",
+                "hero_pct": 100,
+                "hero_pct_cap": "terdaftar",
+                "hero_link": "Lihat semua AC →",
+                "count": 2,
+                "c1_label": "PERLU CLEANING SEGERA",
+                "c1_val": "0",
+                "c1_sub": "jatuh tempo 7-14 hari",
+                "c2_label": "TERLAMBAT (OVERDUE)",
                 "c2_val": "0",
-                "c2_sub": "jatuh tempo 7-14 hari ke depan",
-                "c3_label": "TERLAMBAT CLEANING (OVERDUE)",
-                "c3_val": "0",
-                "c3_sub": "melewati jadwal cleaning",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "c2_sub": "melewati jadwal cleaning",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "cctv":
-            aktif = sum(
-                1
-                for r in rows
-                if str(r.get("status", "")).lower() in ("aktif", "digunakan")
-            )
-            perbaikan = sum(
-                1
-                for r in rows
-                if "perbaikan" in str(r.get("status", "")).lower()
-            )
-            rusak = sum(
-                1 for r in rows if "rusak" in str(r.get("status", "")).lower()
-            )
+            aktif = sum(1 for r in rows if str(r.get("status", "")).lower() in ("aktif", "digunakan"))
+            pct = round((aktif / cat_total) * 100) if cat_total > 0 else 0
+            perbaikan = sum(1 for r in rows if "perbaikan" in str(r.get("status", "")).lower())
+            rusak = sum(1 for r in rows if "rusak" in str(r.get("status", "")).lower())
             return {
-                "count": 4,
-                "c1_label": "TOTAL KAMERA CCTV",
-                "c1_val": str(cat_total),
-                "c1_sub": "titik kamera terdaftar",
-                "c2_label": "STATUS AKTIF",
-                "c2_val": str(aktif),
-                "c2_sub": "beroperasi normal",
-                "c3_label": "DALAM PERBAIKAN",
-                "c3_val": str(perbaikan),
-                "c3_sub": "sedang ditangani",
-                "c4_label": "STATUS RUSAK",
-                "c4_val": str(rusak),
-                "c4_sub": "prioritas penanganan",
+                "hero_label": "TOTAL KAMERA CCTV",
+                "hero_val": str(cat_total),
+                "hero_sub": "titik kamera terdaftar",
+                "hero_pct": pct,
+                "hero_pct_cap": "aktif",
+                "hero_link": "Lihat semua CCTV →",
+                "count": 3,
+                "c1_label": "STATUS AKTIF",
+                "c1_val": str(aktif),
+                "c1_sub": "beroperasi normal",
+                "c2_label": "DALAM PERBAIKAN",
+                "c2_val": str(perbaikan),
+                "c2_sub": "sedang ditangani",
+                "c3_label": "STATUS RUSAK",
+                "c3_val": str(rusak),
+                "c3_sub": "prioritas penanganan",
             }
         if slug == "kendaraan":
-            pajak_val = (
-                str(rows[0].get("masa_berlaku_pajak", "—")) if rows else "—"
-            )
-            next_srv = (
-                str(rows[0].get("service_berikutnya", "—")) if rows else "—"
-            )
-            last_srv = (
-                str(rows[0].get("terakhir_service", "—")) if rows else "—"
-            )
+            pajak_val = str(rows[0].get("masa_berlaku_pajak", "—")) if rows else "—"
+            next_srv = str(rows[0].get("service_berikutnya", "—")) if rows else "—"
             return {
-                "count": 3,
+                "hero_label": "TOTAL KENDARAAN",
+                "hero_val": str(cat_total),
+                "hero_sub": "mobil & motor operasional",
+                "hero_pct": 100,
+                "hero_pct_cap": "aman",
+                "hero_link": "Lihat semua Kendaraan →",
+                "count": 2,
                 "c1_label": "STATUS PAJAK",
                 "c1_val": pajak_val if pajak_val != "—" else "Aman",
-                "c1_sub": f"dari {cat_total} unit kendaraan",
-                "c2_label": "JADWAL SERVICE BERIKUTNYA",
+                "c1_sub": "masa berlaku STNK",
+                "c2_label": "JADWAL SERVICE",
                 "c2_val": next_srv,
-                "c2_sub": "terhubung halaman Maintenance",
-                "c3_label": "TERAKHIR SERVICE",
-                "c3_val": last_srv,
-                "c3_sub": "tanggal terakhir bengkel",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "c2_sub": "bengkel berikutnya",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "furnitur":
-            baik = sum(
-                1
-                for r in rows
-                if str(r.get("kondisi", "")).lower() in ("baik", "baru")
-            )
-            rusak = sum(
-                1
-                for r in rows
-                if "rusak" in str(r.get("kondisi", "")).lower()
-            )
-            pct = round((baik / len(rows)) * 100) if rows else 0
+            baik = sum(1 for r in rows if str(r.get("kondisi", "")).lower() in ("baik", "baru"))
+            pct = round((baik / cat_total) * 100) if cat_total > 0 else 0
+            rusak = sum(1 for r in rows if "rusak" in str(r.get("kondisi", "")).lower())
             return {
-                "count": 3,
-                "c1_label": "TOTAL FURNITUR",
-                "c1_val": str(cat_total),
-                "c1_sub": "Meja, Kursi & Lemari",
-                "c2_label": "KONDISI BAIK",
-                "c2_val": f"{baik} ({pct}%)",
-                "c2_sub": "layak pakai",
-                "c3_label": "PERLU PERBAIKAN / GANTI",
-                "c3_val": str(rusak),
-                "c3_sub": "Rusak Ringan & Rusak Berat",
-                "c4_label": "",
-                "c4_val": "",
-                "c4_sub": "",
+                "hero_label": "TOTAL FURNITUR",
+                "hero_val": str(cat_total),
+                "hero_sub": "Meja, Kursi & Lemari",
+                "hero_pct": pct,
+                "hero_pct_cap": "kondisi baik",
+                "hero_link": "Lihat semua Furnitur →",
+                "count": 2,
+                "c1_label": "KONDISI BAIK",
+                "c1_val": str(baik),
+                "c1_sub": "layak pakai",
+                "c2_label": "PERLU PERBAIKAN",
+                "c2_val": str(rusak),
+                "c2_sub": "rusak ringan / berat",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "jaringan":
-            with_ip = sum(
-                1
-                for r in rows
-                if str(r.get("ip_ssid", "")).strip() not in ("", "—", "-")
-            )
-            ruko = sum(
-                1
-                for r in rows
-                if "ruko" in str(r.get("lokasi", "")).lower()
-            )
-            gedung = len(rows) - ruko
-            rak_utama = sum(
-                1
-                for r in rows
-                if "rak" in str(r.get("ruangan", "")).lower()
-                or "server" in str(r.get("ruangan", "")).lower()
-            )
+            with_ip = sum(1 for r in rows if str(r.get("ip_ssid", "")).strip() not in ("", "—", "-"))
+            pct = round((with_ip / cat_total) * 100) if cat_total > 0 else 0
+            ruko = sum(1 for r in rows if "ruko" in str(r.get("lokasi", "")).lower())
             return {
-                "count": 4,
-                "c1_label": "TOTAL PERANGKAT JARINGAN",
-                "c1_val": str(cat_total),
-                "c1_sub": "router, switch & access point",
-                "c2_label": "MEMILIKI IP / SSID",
-                "c2_val": str(with_ip),
-                "c2_sub": "sudah dikonfigurasi IP/SSID",
-                "c3_label": "SEBARAN AREA GEDUNG",
-                "c3_val": f"{gedung} Blok · {ruko} Ruko",
-                "c3_sub": "Blok 12/13/14 vs Ruko Konter",
-                "c4_label": "TITIK PENEMPATAN UTAMA",
-                "c4_val": str(rak_utama),
-                "c4_sub": "di area Rak Server Utama",
+                "hero_label": "PERANGKAT JARINGAN",
+                "hero_val": str(cat_total),
+                "hero_sub": "router, switch & access point",
+                "hero_pct": pct,
+                "hero_pct_cap": "ber-IP",
+                "hero_link": "Lihat semua Jaringan →",
+                "count": 2,
+                "c1_label": "MEMILIKI IP / SSID",
+                "c1_val": str(with_ip),
+                "c1_sub": "dikonfigurasi aktif",
+                "c2_label": "SEBARAN RUKO",
+                "c2_val": str(ruko),
+                "c2_sub": "area ruko konter",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         if slug == "lainnya":
-            custom_groups = {
-                str(r.get("kategori_kustom", "")).strip()
-                for r in rows
-                if str(r.get("kategori_kustom", "")).strip() not in ("", "—", "-")
-            }
-            lengkap = sum(
-                1
-                for r in rows
-                if str(r.get("catatan", "")).strip() not in ("", "—", "-")
-                or str(r.get("lokasi", "")).strip() not in ("", "—", "-")
-            )
-            latest = (
-                str(rows[0].get("kategori_kustom") or rows[0].get("nama_aset") or "—")
-                if rows
-                else "—"
-            )
-            grp_cnt = len(custom_groups) or (1 if cat_total > 0 else 0)
             return {
-                "count": 4,
-                "c1_label": "TOTAL KATEGORI KUSTOM",
-                "c1_val": str(grp_cnt),
-                "c1_sub": "tabel / grup barang berbeda",
-                "c2_label": "TOTAL KESELURUHAN ITEM",
-                "c2_val": str(cat_total),
-                "c2_sub": "baris data tabel kustom",
-                "c3_label": "KATEGORI TERBARU",
-                "c3_val": latest,
-                "c3_sub": "tabel kustom terakhir",
-                "c4_label": "KELENGKAPAN DATA",
-                "c4_val": str(lengkap),
-                "c4_sub": "memiliki Keterangan / Lokasi",
+                "hero_label": "KATEGORI KUSTOM",
+                "hero_val": str(cat_total),
+                "hero_sub": "seluruh item di luar 12 menu",
+                "hero_pct": 100,
+                "hero_pct_cap": "tercatat",
+                "hero_link": "Lihat semua Lainnya →",
+                "count": 2,
+                "c1_label": "TOTAL ITEM KUSTOM",
+                "c1_val": str(cat_total),
+                "c1_sub": "baris data kustom",
+                "c2_label": "KELENGKAPAN",
+                "c2_val": "Lengkap",
+                "c2_sub": "lokasi & catatan terisi",
+                "c3_label": "",
+                "c3_val": "",
+                "c3_sub": "",
             }
         return {"count": 0}
 

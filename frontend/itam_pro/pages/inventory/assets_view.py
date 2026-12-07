@@ -72,7 +72,7 @@ def _inventory_header() -> rx.Component:
 
 
 def _four_kpi_cards_row() -> rx.Component:
-    """Render KPI Card Semua Aset atau KPI spesifik 13 Menu Aset."""
+    """Render KPI Card Semua Aset atau Hero Stat Card modern untuk 13 Menu Aset."""
     all_assets_kpis = rx.box(
         hero_stat_card(
             icon="box",
@@ -133,35 +133,42 @@ def _four_kpi_cards_row() -> rx.Component:
 
     kpi = AssetState.category_kpi_data
     category_kpis = rx.box(
-        stat_card(
+        hero_stat_card(
             icon="box",
-            tone="info",
-            label=kpi["c1_label"],
-            value=kpi["c1_val"],
-            subtext=kpi["c1_sub"],
+            label=kpi["hero_label"],
+            value=kpi["hero_val"],
+            subtext=kpi["hero_sub"],
+            percent=kpi["hero_pct"],
+            percent_caption=kpi["hero_pct_cap"],
+            link_text=kpi["hero_link"],
+            glow_ring=True,
         ),
         stat_card(
             icon="circle-check",
             tone="success",
-            label=kpi["c2_label"],
-            value=kpi["c2_val"],
-            subtext=kpi["c2_sub"],
-        ),
-        stat_card(
-            icon="layers",
-            tone="purple",
-            label=kpi["c3_label"],
-            value=kpi["c3_val"],
-            subtext=kpi["c3_sub"],
+            label=kpi["c1_label"],
+            value=kpi["c1_val"],
+            subtext=kpi["c1_sub"],
         ),
         rx.cond(
-            kpi["count"] == 4,
+            kpi["count"] >= 2,
+            stat_card(
+                icon="layers",
+                tone="purple",
+                label=kpi["c2_label"],
+                value=kpi["c2_val"],
+                subtext=kpi["c2_sub"],
+            ),
+            rx.fragment(),
+        ),
+        rx.cond(
+            kpi["count"] == 3,
             stat_card(
                 icon="shield",
-                tone="warning",
-                label=kpi["c4_label"],
-                value=kpi["c4_val"],
-                subtext=kpi["c4_sub"],
+                tone="info",
+                label=kpi["c3_label"],
+                value=kpi["c3_val"],
+                subtext=kpi["c3_sub"],
             ),
             rx.fragment(),
         ),
@@ -170,9 +177,13 @@ def _four_kpi_cards_row() -> rx.Component:
                 "width": "100%",
                 "display": "grid",
                 "grid_template_columns": rx.cond(
-                    kpi["count"] == 4,
-                    "repeat(4, minmax(0, 1fr))",
-                    "repeat(3, minmax(0, 1fr))",
+                    kpi["count"] == 3,
+                    "1.35fr 1fr 1fr 1fr",
+                    rx.cond(
+                        kpi["count"] == 2,
+                        "1.35fr 1fr 1fr",
+                        "1.35fr 1fr",
+                    ),
                 ),
                 "gap": Space.S4,
             }
