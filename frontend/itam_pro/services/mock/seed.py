@@ -813,6 +813,10 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     row["jenis_furnitur"] = attrs.get("jenis_furnitur") or kat or "—"
     row["jenis_perangkat"] = attrs.get("jenis_perangkat") or kat or "—"
     row["ip_ssid"] = attrs.get("ip_ssid") or "—"
+    row["kategori_kustom"] = attrs.get("kategori_kustom") or "Umum"
+    row["ringkasan_kolom_kustom"] = (
+        attrs.get("ringkasan_kolom_kustom") or "—"
+    )
     row["terkait_chips"] = list(row.get("terkait_chips") or [])
     row["tanggal_masuk_display"] = format_tanggal_id(
         str(row.get("tanggal_masuk_gudang", ""))

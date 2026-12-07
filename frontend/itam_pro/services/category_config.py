@@ -178,7 +178,7 @@ MONITOR_FIELDS: list[CategoryFieldDef] = [
         "key": "konektivitas",
         "label": "Konektivitas",
         "type": "multiselect",
-        "options": MASTER_KONEKTIVITAS_MONITOR,
+        "options": ["HDMI", "VGA", "DVI"],
         "required": True,
         "show_in_list": True,
         "filterable": True,
@@ -196,10 +196,10 @@ KBM_FIELDS: list[CategoryFieldDef] = [
     },
 ]
 
-SSD_RAM_FIELDS: list[CategoryFieldDef] = [
+SSD_FIELDS: list[CategoryFieldDef] = [
     {
         "key": "merk_ukuran",
-        "label": "Merk & Kapasitas",
+        "label": "Merk serta Ukuran SSD/HDD",
         "type": "text",
         "required": True,
         "show_in_list": True,
@@ -207,14 +207,36 @@ SSD_RAM_FIELDS: list[CategoryFieldDef] = [
     },
     {
         "key": "tipe_memori",
-        "label": "Tipe",
+        "label": "Tipe SSD/HDD",
+        "type": "select",
+        "options": ["SATA", "M.2"],
+        "required": True,
+        "show_in_list": True,
+        "filterable": True,
+    },
+]
+
+RAM_FIELDS: list[CategoryFieldDef] = [
+    {
+        "key": "merk_ukuran",
+        "label": "Merk serta Ukuran RAM",
         "type": "text",
         "required": True,
         "show_in_list": True,
         "filterable": True,
-        "placeholder": "Contoh: SATA/M.2 atau DDR4/DDR5",
+    },
+    {
+        "key": "tipe_memori",
+        "label": "Tipe RAM",
+        "type": "select",
+        "options": ["DDR3", "DDR4", "DDR5"],
+        "required": True,
+        "show_in_list": True,
+        "filterable": True,
     },
 ]
+
+SSD_RAM_FIELDS = SSD_FIELDS
 
 UPS_FIELDS: list[CategoryFieldDef] = [
     {
@@ -475,7 +497,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         ],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
-        "fields": SSD_RAM_FIELDS,
+        "fields": SSD_FIELDS,
     },
     "ram": {
         "slug": "ram",
@@ -493,7 +515,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         ],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
-        "fields": SSD_RAM_FIELDS,
+        "fields": RAM_FIELDS,
     },
     "ups": {
         "slug": "ups",
@@ -615,7 +637,13 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "add_button_label": "+ Tambah Aset Kustom",
         "pinned": True,
         "included_categories": ["Lainnya", "Aset lain"],
-        "view_columns": ["nama_aset", "lokasi", "catatan"],
+        "view_columns": [
+            "kategori_kustom",
+            "nama_aset",
+            "ringkasan_kolom_kustom",
+            "lokasi",
+            "catatan",
+        ],
         "fields": [],
     },
 }
@@ -1019,6 +1047,18 @@ def build_table_columns_for_slug(
             "key": "ip_ssid",
             "header": "IP ADDRESS / SSID",
             "width": "155px",
+            "render_type": "text",
+        },
+        "kategori_kustom": {
+            "key": "kategori_kustom",
+            "header": "TABEL / KATEGORI KUSTOM",
+            "width": "175px",
+            "render_type": "badge",
+        },
+        "ringkasan_kolom_kustom": {
+            "key": "ringkasan_kolom_kustom",
+            "header": "DATA KOLOM KUSTOM",
+            "width": "240px",
             "render_type": "text",
         },
     }

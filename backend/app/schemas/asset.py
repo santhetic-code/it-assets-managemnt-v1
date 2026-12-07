@@ -76,6 +76,14 @@ def _validate_location(val: str) -> str:
     cleaned = val.strip()
     if not cleaned:
         raise ValueError("Lokasi aset wajib diisi")
+    new_locations = {
+        "blok 12": "Blok 12",
+        "blok 13": "Blok 13",
+        "blok 14": "Blok 14",
+        "ruko konter": "Ruko Konter",
+    }
+    if cleaned.lower() in new_locations:
+        return new_locations[cleaned.lower()]
     for loc in LOCATIONS:
         if loc.lower() == cleaned.lower():
             return loc
@@ -86,6 +94,12 @@ def _validate_location(val: str) -> str:
 
 def _validate_status(val: str) -> str:
     cleaned = val.strip()
+    if cleaned.lower() in ("tidak digunakan", "backup", "cadangan"):
+        return "Cadangan"
+    if cleaned.lower() in ("aktif", "digunakan"):
+        return "Digunakan"
+    if cleaned.lower() in ("perbaikan", "dalam perbaikan"):
+        return "Dalam Perbaikan"
     for st in ASSET_STATUSES:
         if st.lower() == cleaned.lower():
             return normalize_asset_status(st)
@@ -661,8 +675,16 @@ class AssetPublic(BaseModel):
             tipe_memori=tipe_memori_val,
             jenis_aki=jenis_aki_val,
             id_pc_terhubung=id_pc_val,
-            terakhir_cleaning=str(extra.get("terakhir_cleaning") or "—"),
-            cleaning_berikutnya=str(extra.get("cleaning_berikutnya") or "—"),
+            terakhir_cleaning=str(
+                rel.get("last_maintenance_date")
+                or extra.get("terakhir_cleaning")
+                or "—"
+            ),
+            cleaning_berikutnya=str(
+                rel.get("next_maintenance_date")
+                or extra.get("cleaning_berikutnya")
+                or "—"
+            ),
             jenis_kendaraan=str(
                 extra.get("jenis_kendaraan")
                 or (
@@ -682,8 +704,16 @@ class AssetPublic(BaseModel):
                 or (sn_val if sn_val != "-" else "—")
             ),
             masa_berlaku_pajak=pajak_disp,
-            terakhir_service=str(extra.get("terakhir_service") or "—"),
-            service_berikutnya=str(extra.get("service_berikutnya") or "—"),
+            terakhir_service=str(
+                rel.get("last_maintenance_date")
+                or extra.get("terakhir_service")
+                or "—"
+            ),
+            service_berikutnya=str(
+                rel.get("next_maintenance_date")
+                or extra.get("service_berikutnya")
+                or "—"
+            ),
             jenis_furnitur=str(
                 extra.get("jenis_furnitur")
                 or (
@@ -696,6 +726,10 @@ class AssetPublic(BaseModel):
                 extra.get("jenis_perangkat") or asset.kategori or "—"
             ),
             ip_ssid=str(extra.get("ip_ssid") or asset.ip_address or "—"),
+            kategori_kustom=str(extra.get("kategori_kustom") or "Umum"),
+            ringkasan_kolom_kustom=str(
+                extra.get("ringkasan_kolom_kustom") or "—"
+            ),
         )
 
 

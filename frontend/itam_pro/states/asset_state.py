@@ -170,6 +170,74 @@ class AssetState(rx.State):
 
     # Field Spesifikasi Kategori pada Form (disimpan ke asset.attributes)
     form_attributes: dict[str, Any] = {}
+    form_sub_kategori: str = "Operasional"
+    form_custom_table_name: str = ""
+    form_custom_fields: list[dict[str, str]] = [
+        {"label": "Harga", "value": ""},
+    ]
+
+    @rx.var(cache=True)
+    def form_is_komputer_backup(self) -> bool:
+        return (
+            self.form_kategori in ("Komputer", "PC", "Server")
+            and self.form_sub_kategori == "Backup"
+        )
+
+    @rx.var(cache=True)
+    def form_is_sub_tidak_digunakan(self) -> bool:
+        return self.form_sub_kategori == "Tidak Digunakan"
+
+    @rx.event
+    def set_form_sub_kategori(self, val: str) -> None:
+        """Atur sub-kategori form (Operasional/Server/Backup atau Digunakan/Tidak Digunakan)."""
+        self.form_sub_kategori = val
+        updated = dict(self.form_attributes)
+        if self.form_kategori in ("Komputer", "PC", "Server"):
+            updated["jenis"] = val
+            self.form_status = "Backup" if val == "Backup" else "Digunakan"
+            if val == "Backup":
+                self.form_nama_aset = ""
+                self.form_digunakan_oleh = ""
+        else:
+            self.form_status = val
+            if val == "Tidak Digunakan":
+                self.form_digunakan_oleh = ""
+                updated["id_pc_terhubung"] = ""
+        self.form_attributes = updated
+
+    @rx.event
+    def set_form_custom_table_name(self, val: str) -> None:
+        self.form_custom_table_name = val
+
+    @rx.event
+    def add_custom_field_row(self) -> None:
+        self.form_custom_fields = [
+            *self.form_custom_fields,
+            {"label": "", "value": ""},
+        ]
+
+    @rx.event
+    def remove_custom_field_row(self, idx: int) -> None:
+        if len(self.form_custom_fields) <= 1:
+            self.form_custom_fields = [{"label": "", "value": ""}]
+            return
+        self.form_custom_fields = [
+            row for i, row in enumerate(self.form_custom_fields) if i != idx
+        ]
+
+    @rx.event
+    def set_custom_field_label(self, idx: int, val: str) -> None:
+        rows = [dict(r) for r in self.form_custom_fields]
+        if 0 <= idx < len(rows):
+            rows[idx]["label"] = val
+            self.form_custom_fields = rows
+
+    @rx.event
+    def set_custom_field_value(self, idx: int, val: str) -> None:
+        rows = [dict(r) for r in self.form_custom_fields]
+        if 0 <= idx < len(rows):
+            rows[idx]["value"] = val
+            self.form_custom_fields = rows
 
     @rx.event
     def toggle_form_multiselect(self, key: str, val: str) -> None:
@@ -618,24 +686,34 @@ class AssetState(rx.State):
                 "c4_sub": "di area Rak Server Utama",
             }
         if slug == "lainnya":
+            custom_groups = {
+                str(r.get("kategori_kustom", "")).strip()
+                for r in rows
+                if str(r.get("kategori_kustom", "")).strip() not in ("", "—", "-")
+            }
             lengkap = sum(
                 1
                 for r in rows
                 if str(r.get("catatan", "")).strip() not in ("", "—", "-")
                 or str(r.get("lokasi", "")).strip() not in ("", "—", "-")
             )
-            latest = str(rows[0].get("nama_aset", "—")) if rows else "—"
+            latest = (
+                str(rows[0].get("kategori_kustom") or rows[0].get("nama_aset") or "—")
+                if rows
+                else "—"
+            )
+            grp_cnt = len(custom_groups) or (1 if cat_total > 0 else 0)
             return {
                 "count": 4,
                 "c1_label": "TOTAL KATEGORI KUSTOM",
-                "c1_val": "1" if cat_total > 0 else "0",
-                "c1_sub": "grup barang kustom",
+                "c1_val": str(grp_cnt),
+                "c1_sub": "tabel / grup barang berbeda",
                 "c2_label": "TOTAL KESELURUHAN ITEM",
                 "c2_val": str(cat_total),
                 "c2_sub": "baris data tabel kustom",
                 "c3_label": "KATEGORI TERBARU",
                 "c3_val": latest,
-                "c3_sub": "terakhir ditambahkan",
+                "c3_sub": "tabel kustom terakhir",
                 "c4_label": "KELENGKAPAN DATA",
                 "c4_val": str(lengkap),
                 "c4_sub": "memiliki Keterangan / Lokasi",
@@ -1283,22 +1361,80 @@ class AssetState(rx.State):
     # --- EVENT HANDLERS: DYNAMIC FORM MODAL ---
 
     def _init_default_attributes(self, kategori: str) -> None:
-        """Membangun field spesifikasi otomatis berdasarkan category_config.py"""
-        from itam_pro.services.category_config import get_config_for_category_name
+        """Inisialisasi atribut form untuk 13 kategori sesuai konsep."""
+        if kategori in ("Komputer", "PC", "Server"):
+            sub = (
+                self.active_tab
+                if self.active_tab in ("Operasional", "Server", "Backup")
+                else "Operasional"
+            )
+            self.form_sub_kategori = sub
+            self.form_status = "Backup" if sub == "Backup" else "Digunakan"
+            self.form_attributes = {
+                "jenis": sub,
+                "os": "",
+                "ram": "",
+                "vga": "",
+                "cpu": "",
+                "mainboard": "",
+                "hdd_ssd": "",
+            }
+            return
 
-        cfg = get_config_for_category_name(kategori)
-        attrs: dict[str, Any] = {}
-        if cfg:
-            for f in cfg["fields"]:
-                if f["type"] == "multiselect":
-                    attrs[f["key"]] = []
-                elif f["type"] == "select":
-                    # Hanya pilih opsi pertama jika field wajib (required)
-                    attrs[f["key"]] = (
-                        f.get("options", [""])[0] if f.get("required") and f.get("options") else ""
-                    )
-                else:
-                    attrs[f["key"]] = ""
+        if kategori in (
+            "Monitor",
+            "Keyboard & Mouse",
+            "SSD & HDD",
+            "RAM",
+            "UPS",
+            "Furnitur",
+        ):
+            sub = (
+                self.active_tab
+                if self.active_tab in ("Digunakan", "Tidak Digunakan")
+                else "Digunakan"
+            )
+            self.form_sub_kategori = sub
+            self.form_status = sub
+        elif kategori == "CCTV":
+            self.form_sub_kategori = ""
+            self.form_status = "Aktif"
+        else:
+            self.form_sub_kategori = ""
+            self.form_status = "Digunakan"
+
+        self.form_kondisi = "Baik"
+        self.form_custom_table_name = ""
+        self.form_custom_fields = [{"label": "Harga", "value": ""}]
+
+        attrs: dict[str, Any] = {
+            "merk": "LG" if kategori == "Monitor" else "",
+            "ukuran_layar": "",
+            "konektivitas": ["HDMI"] if kategori == "Monitor" else [],
+            "os": "",
+            "merk_ukuran": "",
+            "tipe_memori": (
+                "SATA"
+                if kategori == "SSD & HDD"
+                else ("DDR4" if kategori == "RAM" else "")
+            ),
+            "jenis_aki": "Satu Aki",
+            "kapasitas_watt": "",
+            "id_pc_terhubung": "",
+            "ruangan": "",
+            "terakhir_cleaning": "—",
+            "cleaning_berikutnya": "—",
+            "jenis_kendaraan": "Motor",
+            "merk_tipe": "",
+            "plat_nomor": "",
+            "pajak_tahunan": "",
+            "pajak_5tahunan": "",
+            "terakhir_service": "—",
+            "service_berikutnya": "—",
+            "jenis_furnitur": "Meja",
+            "jenis_perangkat": "",
+            "ip_ssid": "",
+        }
         self.form_attributes = attrs
 
     @rx.event
@@ -1312,15 +1448,10 @@ class AssetState(rx.State):
         cfg = get_config_by_slug(self.current_slug)
         if cfg:
             self.form_category_locked = True
-            default_cat = (
-                "Server"
-                if (self.current_slug == "pc" and self.active_tab == "Server")
-                else cfg["included_categories"][0]
-            )
-            self.form_kategori = default_cat
+            self.form_kategori = cfg["included_categories"][0]
         else:
             self.form_category_locked = False
-            self.form_kategori = "PC"
+            self.form_kategori = "Komputer"
 
         self.form_id_aset = api_client.peek_next_id_sync(self.form_kategori)
         self.form_nama_aset = ""
@@ -1328,9 +1459,8 @@ class AssetState(rx.State):
         self.form_tanggal_masuk = "2026-10-22"
         self.form_tanggal_keluar = ""
         self.form_kepemilikan = "XML"
-        self.form_lokasi = "Kantor Blok 14"
-        self.form_kondisi = "Baru"
-        self.form_status = "Backup" if self.active_tab == "Backup" else "Digunakan"
+        self.form_lokasi = "Blok 12"
+        self.form_kondisi = "Baik"
         self.form_digunakan_oleh = ""
         self.form_catatan = ""
         self._init_default_attributes(self.form_kategori)
@@ -1341,9 +1471,13 @@ class AssetState(rx.State):
         self.form_error = ""
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
-        kategori = str(item.get("kategori", "PC"))
+        raw_kat = str(item.get("kategori", "Komputer"))
+        cfg = get_config_for_category_name(raw_kat)
+        kategori = cfg["included_categories"][0] if cfg else raw_kat
         self.form_kategori = kategori
         self.form_category_locked = self.current_slug != ""
+
+        self._init_default_attributes(kategori)
 
         if mode == "edit":
             self.form_id_aset = str(item.get("id_aset", ""))
@@ -1353,26 +1487,59 @@ class AssetState(rx.State):
             self.form_nama_aset = str(item.get("nama_aset", ""))
 
         sn_val = str(item.get("sn_pid", ""))
-        self.form_sn_pid = "" if sn_val == "—" else sn_val
-        self.form_tanggal_masuk = str(item.get("tanggal_masuk_gudang", ""))
-        self.form_tanggal_keluar = str(item.get("tanggal_keluar_gudang", ""))
-        self.form_kepemilikan = str(item.get("kepemilikan", "XML"))
-        self.form_lokasi = str(item.get("lokasi", "Kantor Blok 14"))
-        self.form_kondisi = str(item.get("kondisi", "Baru"))
-        self.form_status = str(item.get("status", "Digunakan"))
+        self.form_sn_pid = "" if sn_val in ("—", "-") else sn_val
+        lok_val = str(item.get("lokasi", "Blok 12"))
+        self.form_lokasi = (
+            lok_val if lok_val in MASTER_LOKASI else "Blok 12"
+        )
+        self.form_kondisi = str(item.get("kondisi", "Baik"))
+        st_val = str(item.get("status", "Digunakan"))
+        self.form_status = st_val
         user_val = str(item.get("digunakan_oleh", ""))
-        self.form_digunakan_oleh = "" if user_val == "—" else user_val
+        self.form_digunakan_oleh = "" if user_val in ("—", "-") else user_val
         cat_val = str(item.get("catatan", ""))
-        self.form_catatan = "" if cat_val == "—" else cat_val
+        self.form_catatan = "" if cat_val in ("—", "-") else cat_val
 
-        attrs: dict[str, Any] = item.get("attributes") or {}
-        str_attrs: dict[str, Any] = {}
-        for k, v in attrs.items():
-            if isinstance(v, list):
-                str_attrs[k] = [str(x) for x in v]
+        attrs: dict[str, Any] = dict(self.form_attributes)
+        raw_attrs: dict[str, Any] = item.get("attributes") or {}
+        for k, v in raw_attrs.items():
+            if k == "konektivitas" and isinstance(v, list):
+                attrs[k] = [str(x) for x in v]
+            elif k == "custom_fields" and isinstance(v, list):
+                self.form_custom_fields = [
+                    {
+                        "label": str(r.get("label", "")),
+                        "value": str(r.get("value", "")),
+                    }
+                    for r in v
+                    if isinstance(r, dict)
+                ] or [{"label": "Harga", "value": ""}]
             else:
-                str_attrs[k] = "" if str(v) == "—" else str(v)
-        self.form_attributes = str_attrs
+                attrs[k] = "" if str(v) in ("—", "-") else str(v)
+
+        if kategori == "Komputer":
+            j_val = str(attrs.get("jenis") or item.get("jenis") or "Operasional")
+            self.form_sub_kategori = (
+                j_val if j_val in ("Operasional", "Server", "Backup") else "Operasional"
+            )
+            attrs["jenis"] = self.form_sub_kategori
+        elif kategori in (
+            "Monitor",
+            "Keyboard & Mouse",
+            "SSD & HDD",
+            "RAM",
+            "UPS",
+            "Furnitur",
+        ):
+            self.form_sub_kategori = (
+                "Digunakan" if st_val == "Digunakan" else "Tidak Digunakan"
+            )
+        elif kategori == "Lainnya":
+            self.form_custom_table_name = str(
+                attrs.get("kategori_kustom") or item.get("kategori_kustom") or ""
+            )
+
+        self.form_attributes = attrs
         self._check_sn_warning()
         self.form_modal_open = True
 
@@ -1492,50 +1659,222 @@ class AssetState(rx.State):
         self.form_attributes = updated
 
     def _validate_and_build_payload(self) -> dict[str, Any] | None:
-        """Validasi field inti + field dinamis kategori sesuai aturan bisnis."""
+        """Validasi form sesuai aturan spesifik 13 kategori di PEROMBAKAN MENU ASET.txt."""
         self.form_error = ""
         kat = self.form_kategori
-
-        biz_err = validate_asset_business_rules(
-            {
-                "kategori": kat,
-                "nama_aset": self.form_nama_aset,
-                "status": self.form_status,
-                "digunakan_oleh": self.form_digunakan_oleh,
-                "tanggal_masuk_gudang": self.form_tanggal_masuk,
-                "tanggal_keluar_gudang": self.form_tanggal_keluar,
-            }
-        )
-        if biz_err:
-            self.form_error = biz_err
-            return None
-
-        cfg = get_config_for_category_name(kat)
+        sub = self.form_sub_kategori
         attrs: dict[str, Any] = dict(self.form_attributes)
-        if cfg:
-            for f_def in cfg["fields"]:
-                k = f_def["key"]
-                if f_def["type"] == "multiselect":
-                    val_list = attrs.get(k, [])
-                    if f_def["required"] and not val_list:
-                        self.form_error = f"Pilih minimal satu opsi untuk {f_def['label']}."
-                        return None
-                elif f_def["required"] and not str(attrs.get(k, "")).strip():
-                    self.form_error = f"Field '{f_def['label']}' wajib diisi."
-                    return None
+        user_val = self.form_digunakan_oleh.strip()
+        nama_input = self.form_nama_aset.strip()
+        status_final = self.form_status
 
-        # Auto-name jika dikosongkan (Bisa diterapkan untuk semua aset)
-        nama_final = self.form_nama_aset.strip()
-        if not nama_final:
-            if kat == "Monitor":
-                merk = str(attrs.get("merk", "")).strip()
-                ukuran = format_ukuran_layar(attrs.get("ukuran_layar", ""))
-                nama_final = f"Monitor {merk} {ukuran}".strip()
-            elif kat == "Keyboard & Mouse":
-                merk = str(attrs.get("merk", "")).strip()
-                nama_final = f"KBM {merk}".strip()
+        if kat == "Komputer":
+            attrs["jenis"] = sub or "Operasional"
+            status_final = "Backup" if sub == "Backup" else "Digunakan"
+            if sub != "Backup" and not nama_input:
+                self.form_error = "Nama Aset / Hostname wajib diisi."
+                return None
+            if sub != "Backup" and not str(attrs.get("os", "")).strip():
+                self.form_error = "Operasi System wajib diisi."
+                return None
+            for req_k, req_lbl in (
+                ("ram", "RAM"),
+                ("cpu", "Processor"),
+                ("mainboard", "Mainboard"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    self.form_error = f"Field '{req_lbl}' wajib diisi."
+                    return None
+            if sub != "Backup" and not str(attrs.get("hdd_ssd", "")).strip():
+                self.form_error = "SSD/HDD wajib diisi."
+                return None
+            nama_final = (
+                f"PC Backup {self.form_id_aset}"
+                if sub == "Backup"
+                else nama_input
+            )
+            if sub == "Operasional" and not user_val:
+                user_val = nama_final
+            elif sub == "Backup":
+                user_val = ""
+
+        elif kat == "Laptop":
+            status_final = "Digunakan"
+            if not user_val:
+                self.form_error = "Pengguna wajib diisi."
+                return None
+            if not str(attrs.get("os", "")).strip():
+                self.form_error = "Operasi System wajib diisi."
+                return None
+            merk_lpt = str(attrs.get("merk", "")).strip()
+            nama_final = f"Laptop {merk_lpt or user_val}".strip()
+
+        elif kat == "Monitor":
+            status_final = sub or "Digunakan"
+            if status_final == "Digunakan" and not user_val:
+                self.form_error = "Pengguna wajib diisi untuk Monitor yang digunakan."
+                return None
+            if status_final != "Digunakan":
+                user_val = ""
+            if not str(attrs.get("merk", "")).strip():
+                self.form_error = "Merk Monitor wajib diisi."
+                return None
+            if not str(attrs.get("ukuran_layar", "")).strip():
+                self.form_error = "Ukuran Layar wajib diisi."
+                return None
+            kon_list = attrs.get("konektivitas") or []
+            if not kon_list:
+                self.form_error = "Pilih minimal satu Konektivitas (HDMI/VGA/DVI)."
+                return None
+            uk_disp = format_ukuran_layar(attrs.get("ukuran_layar", ""))
+            nama_final = f"Monitor {attrs.get('merk', '')} {uk_disp}".strip()
+
+        elif kat == "Keyboard & Mouse":
+            status_final = sub or "Digunakan"
+            if status_final == "Digunakan" and not user_val:
+                self.form_error = "Pengguna wajib diisi untuk kategori Digunakan."
+                return None
+            if status_final != "Digunakan":
+                user_val = ""
+            if not str(attrs.get("merk", "")).strip():
+                self.form_error = "Merk wajib diisi."
+                return None
+            nama_final = f"KBM {attrs.get('merk', '')}".strip()
+
+        elif kat in ("SSD & HDD", "RAM"):
+            status_final = sub or "Digunakan"
+            if status_final == "Digunakan" and not user_val:
+                self.form_error = "ID Aset Komputer (Pengguna) wajib diisi."
+                return None
+            if status_final != "Digunakan":
+                user_val = ""
+            if not str(attrs.get("merk_ukuran", "")).strip():
+                self.form_error = f"Merk serta Ukuran {kat} wajib diisi."
+                return None
+            if not str(attrs.get("tipe_memori", "")).strip():
+                self.form_error = f"Tipe {kat} wajib dipilih."
+                return None
+            nama_final = str(attrs.get("merk_ukuran", "")).strip()
+
+        elif kat == "UPS":
+            status_final = sub or "Digunakan"
+            if not str(attrs.get("merk", "")).strip():
+                self.form_error = "Merk UPS wajib diisi."
+                return None
+            if not str(attrs.get("jenis_aki", "")).strip():
+                self.form_error = "Kategori Aki wajib dipilih."
+                return None
+            if not str(attrs.get("kapasitas_watt", "")).strip():
+                self.form_error = "Kapasitas (Satuan Watt) wajib diisi."
+                return None
+            id_pc = str(attrs.get("id_pc_terhubung", "")).strip()
+            if status_final == "Digunakan" and not id_pc:
+                self.form_error = "ID PC yang memakai UPS ini wajib diisi."
+                return None
+            if status_final != "Digunakan":
+                attrs["id_pc_terhubung"] = ""
+                user_val = ""
             else:
-                nama_final = f"{kat} {self.form_id_aset}"
+                user_val = id_pc
+            nama_final = (
+                f"UPS {attrs.get('merk', '')} {attrs.get('kapasitas_watt', '')}W"
+            ).strip()
+
+        elif kat == "AC":
+            status_final = "Digunakan"
+            if not str(attrs.get("merk", "")).strip():
+                self.form_error = "Merk AC wajib diisi."
+                return None
+            if not str(attrs.get("ruangan", "")).strip():
+                self.form_error = "Ruangan wajib diisi."
+                return None
+            user_val = str(attrs.get("ruangan", "")).strip()
+            nama_final = f"AC {attrs.get('merk', '')} - {user_val}".strip()
+
+        elif kat == "CCTV":
+            if not str(attrs.get("merk", "")).strip():
+                self.form_error = "Merk CCTV wajib diisi."
+                return None
+            if not str(attrs.get("ruangan", "")).strip():
+                self.form_error = "Ruangan wajib diisi."
+                return None
+            status_final = self.form_status or "Aktif"
+            attrs["status_cctv"] = status_final
+            user_val = str(attrs.get("ruangan", "")).strip()
+            nama_final = f"CCTV {attrs.get('merk', '')} - {user_val}".strip()
+
+        elif kat == "Kendaraan":
+            status_final = "Digunakan"
+            for req_k, req_lbl in (
+                ("jenis_kendaraan", "Jenis Kendaraan"),
+                ("merk_tipe", "Merk Tipe Kendaraan"),
+                ("plat_nomor", "Plat Nomor"),
+                ("pajak_tahunan", "Tanggal Jatuh Tempo Pajak Tahunan"),
+                ("pajak_5tahunan", "Tanggal Jatuh Tempo Pajak 5 Tahunan"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    self.form_error = f"Field '{req_lbl}' wajib diisi."
+                    return None
+            user_val = str(attrs.get("plat_nomor", "")).strip()
+            nama_final = (
+                f"{attrs.get('merk_tipe', '')} ({user_val})"
+            ).strip()
+
+        elif kat == "Furnitur":
+            status_final = sub or "Digunakan"
+            if not str(attrs.get("jenis_furnitur", "")).strip():
+                self.form_error = "Jenis Furnitur wajib dipilih."
+                return None
+            if status_final == "Digunakan" and not user_val:
+                self.form_error = "Digunakan (User) wajib diisi."
+                return None
+            if status_final != "Digunakan":
+                user_val = ""
+            nama_final = (
+                f"{attrs.get('jenis_furnitur', 'Furnitur')} - {self.form_lokasi}"
+            ).strip()
+
+        elif kat == "Jaringan":
+            status_final = "Digunakan"
+            for req_k, req_lbl in (
+                ("jenis_perangkat", "Jenis Perangkat"),
+                ("merk_tipe", "Merk & Tipe Model"),
+                ("ruangan", "Ruangan / Titik Penempatan"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    self.form_error = f"Field '{req_lbl}' wajib diisi."
+                    return None
+            user_val = str(attrs.get("ruangan", "")).strip()
+            nama_final = (
+                f"{attrs.get('jenis_perangkat', '')} {attrs.get('merk_tipe', '')}"
+            ).strip()
+
+        else:
+            # Menu 13: Lainnya (Tabel Kustom)
+            tbl_name = self.form_custom_table_name.strip()
+            if not tbl_name:
+                self.form_error = (
+                    "Nama Tabel / Kategori Kustom wajib diisi (contoh: Obeng)."
+                )
+                return None
+            if not nama_input:
+                self.form_error = "Nama Item / Barang wajib diisi."
+                return None
+            clean_custom: list[dict[str, str]] = []
+            summary_parts: list[str] = []
+            for row in self.form_custom_fields:
+                lbl = str(row.get("label", "")).strip()
+                val = str(row.get("value", "")).strip()
+                if lbl:
+                    clean_custom.append({"label": lbl, "value": val or "—"})
+                    summary_parts.append(f"{lbl}: {val or '—'}")
+            attrs["kategori_kustom"] = tbl_name
+            attrs["custom_fields"] = clean_custom
+            attrs["ringkasan_kolom_kustom"] = (
+                " · ".join(summary_parts) if summary_parts else "—"
+            )
+            nama_final = nama_input
+            status_final = "Digunakan"
 
         return {
             "nama_aset": nama_final,
@@ -1546,10 +1885,8 @@ class AssetState(rx.State):
             "kepemilikan": self.form_kepemilikan,
             "lokasi": self.form_lokasi,
             "kondisi": self.form_kondisi,
-            "status": self.form_status,
-            "digunakan_oleh": (
-                "" if self.form_status == "Tidak Digunakan" else self.form_digunakan_oleh.strip()
-            ),
+            "status": status_final,
+            "digunakan_oleh": user_val,
             "catatan": self.form_catatan.strip(),
             "attributes": attrs,
         }

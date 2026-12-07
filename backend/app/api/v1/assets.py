@@ -158,13 +158,35 @@ def _build_relations_map(
             vm_count_by_host[ip_row.id_aset_host] = vm_count_by_host.get(ip_row.id_aset_host, 0) + 1
 
     # 4. Kredensial
-    creds = list(session.exec(select(Credential).where(col(Credential.deleted_at).is_(None))).all())
+    creds = list(
+        session.exec(
+            select(Credential).where(col(Credential.deleted_at).is_(None))
+        ).all()
+    )
     cred_count_by_asset: dict[str, int] = {}
     for c in creds:
         if c.linked_asset_id:
             cred_count_by_asset[c.linked_asset_id] = (
                 cred_count_by_asset.get(c.linked_asset_id, 0) + 1
             )
+
+    # 5. Jadwal Maintenance (untuk AC & Kendaraan)
+    maint_rows = list(
+        session.exec(
+            select(Maintenance).order_by(col(Maintenance.tanggal_jadwal).asc())
+        ).all()
+    )
+    last_maint_by_asset: dict[str, str] = {}
+    next_maint_by_asset: dict[str, str] = {}
+    for m in maint_rows:
+        if not m.id_aset or not m.tanggal_jadwal:
+            continue
+        m_tag = m.id_aset.strip().upper()
+        tgl_str = format_date_id(m.tanggal_jadwal.isoformat())
+        if (m.status or "").strip().lower() == "selesai":
+            last_maint_by_asset[m_tag] = tgl_str
+        elif m_tag not in next_maint_by_asset:
+            next_maint_by_asset[m_tag] = tgl_str
 
     result: dict[str, dict[str, Any]] = {}
     for a in assets:
@@ -225,6 +247,8 @@ def _build_relations_map(
             "related_counts": counts,
             "monitor_label": monitor_label,
             "penempatan_label": penempatan_label,
+            "last_maintenance_date": last_maint_by_asset.get(tag.upper(), ""),
+            "next_maintenance_date": next_maint_by_asset.get(tag.upper(), ""),
         }
     return result
 
@@ -296,7 +320,11 @@ def _compute_counts_and_summary(
         category_counts[slug_key] = sum(
             1 for a in all_assets if (a.kategori or "").strip().lower() in low_set
         )
-    category_counts["pc"] = category_counts["komputer"]
+    category_counts["pc"] = sum(
+        1
+        for a in all_assets
+        if (a.kategori or "").strip().lower() in ("pc", "laptop")
+    )
     category_counts["server"] = sum(
         1 for a in all_assets if (a.kategori or "").strip().lower() == "server"
     )
