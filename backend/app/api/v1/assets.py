@@ -39,6 +39,28 @@ router = APIRouter()
 
 ID_PATTERN = re.compile(r"^([A-Z]+)-(\d+)$")
 
+SLUG_TO_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "komputer": ("Komputer", "PC", "Server"),
+    "laptop": ("Laptop",),
+    "monitor": ("Monitor",),
+    "keyboard-mouse": ("Keyboard & Mouse", "Keyboard", "Mouse"),
+    "ssd-hdd": ("SSD & HDD", "SSD", "HDD", "SSD/HDD"),
+    "ram": ("RAM",),
+    "ups": ("UPS",),
+    "ac": ("AC",),
+    "cctv": ("CCTV",),
+    "kendaraan": ("Kendaraan", "Mobil", "Motor"),
+    "furnitur": ("Furnitur", "Meja", "Kursi", "Lemari"),
+    "jaringan": (
+        "Jaringan",
+        "Router",
+        "Switch",
+        "Router/Switch",
+        "Access Point",
+    ),
+    "lainnya": ("Lainnya", "Aset lain"),
+}
+
 
 def generate_next_asset_id(session: Session, kategori: str) -> str:
     """Menghasilkan ID aset otomatis berikutnya dengan transaksi lock (termasuk soft-deleted)."""
@@ -268,22 +290,16 @@ def _compute_counts_and_summary(
         and (normalize_asset_status(a.status) == "Cadangan" or "BACKUP" in a.nama_aset.upper())
     )
 
-    category_counts: dict[str, int] = {
-        "all": total_all,
-        "komputer": tab_counts.get("Komputer", 0),
-        "laptop": tab_counts.get("Laptop", 0),
-        "monitor": tab_counts.get("Monitor", 0),
-        "keyboard-mouse": tab_counts.get("Keyboard & Mouse", 0),
-        "ssd-hdd": tab_counts.get("SSD & HDD", 0),
-        "ram": tab_counts.get("RAM", 0),
-        "ups": tab_counts.get("UPS", 0),
-        "ac": tab_counts.get("AC", 0),
-        "cctv": tab_counts.get("CCTV", 0),
-        "kendaraan": tab_counts.get("Kendaraan", 0),
-        "furnitur": tab_counts.get("Furnitur", 0),
-        "jaringan": tab_counts.get("Jaringan", 0),
-        "lainnya": tab_counts.get("Lainnya", 0),
-    }
+    category_counts: dict[str, int] = {"all": total_all}
+    for slug_key, cat_tuple in SLUG_TO_CATEGORIES.items():
+        low_set = {c.lower() for c in cat_tuple}
+        category_counts[slug_key] = sum(
+            1 for a in all_assets if (a.kategori or "").strip().lower() in low_set
+        )
+    category_counts["pc"] = category_counts["komputer"]
+    category_counts["server"] = sum(
+        1 for a in all_assets if (a.kategori or "").strip().lower() == "server"
+    )
 
     return tab_counts, summary, category_counts
 
@@ -333,27 +349,13 @@ def list_assets(
     stmt = select(Asset).where(col(Asset.deleted_at).is_(None))
 
     slug_clean = (category or slug or "").strip().lower()
-    if slug_clean == "pc":
-        stmt = stmt.where(col(Asset.kategori).in_(["PC", "Laptop"]))
+    if slug_clean in SLUG_TO_CATEGORIES:
+        allowed_low = [c.lower() for c in SLUG_TO_CATEGORIES[slug_clean]]
+        stmt = stmt.where(func.lower(Asset.kategori).in_(allowed_low))
+    elif slug_clean == "pc":
+        stmt = stmt.where(col(Asset.kategori).in_(["Komputer", "PC", "Laptop"]))
     elif slug_clean == "server":
         stmt = stmt.where(func.lower(Asset.kategori) == "server")
-    elif slug_clean == "monitor":
-        stmt = stmt.where(func.lower(Asset.kategori) == "monitor")
-    elif slug_clean == "ups":
-        stmt = stmt.where(func.lower(Asset.kategori) == "ups")
-    elif slug_clean in (
-        "perangkat-it",
-        "komponen-periferal",
-        "jaringan",
-        "kendaraan",
-        "peralatan-kantor",
-        "furnitur",
-        "lainnya",
-    ):
-        grp_obj = next((g for g in CATEGORY_TREE if g["slug"] == slug_clean), None)
-        if grp_obj:
-            sub_names = [s["nama"] for s in grp_obj.get("children", [])]
-            stmt = stmt.where(col(Asset.kategori).in_(sub_names))
 
     if group and group.strip().lower() not in ("semua", "all", ""):
         grp_clean = group.strip().lower()
@@ -427,6 +429,39 @@ def list_assets(
         public_items = [it for it in public_items if it.kondisi.lower() == kd_target.lower()]
 
     tab_counts, summary, category_counts = _compute_counts_and_summary(session)
+
+    if slug_clean == "komputer":
+        tab_counts["Operasional"] = sum(
+            1 for it in public_items if it.jenis == "Operasional"
+        )
+        tab_counts["Server"] = sum(
+            1 for it in public_items if it.jenis == "Server"
+        )
+        tab_counts["Backup"] = sum(
+            1 for it in public_items if it.jenis == "Backup"
+        )
+        if tab in ("Operasional", "Server", "Backup"):
+            public_items = [it for it in public_items if it.jenis == tab]
+    elif slug_clean in (
+        "monitor",
+        "keyboard-mouse",
+        "ssd-hdd",
+        "ram",
+        "ups",
+        "furnitur",
+    ):
+        used_cnt = sum(1 for it in public_items if it.status == "Digunakan")
+        bkp_cnt = len(public_items) - used_cnt
+        tab_counts["Digunakan"] = used_cnt
+        tab_counts["Tidak Digunakan"] = bkp_cnt
+        if tab == "Digunakan":
+            public_items = [
+                it for it in public_items if it.status == "Digunakan"
+            ]
+        elif tab == "Tidak Digunakan":
+            public_items = [
+                it for it in public_items if it.status != "Digunakan"
+            ]
 
     # Filter kepemilikan & atribut spesifik kategori
     if kepemilikan and kepemilikan.strip().lower() not in ("semua", "all", ""):

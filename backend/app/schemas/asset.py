@@ -39,17 +39,31 @@ def _validate_category(val: str) -> str:
 
     valid_categories = [
         "Komputer",
+        "PC",
+        "Server",
         "Laptop",
         "Monitor",
         "Keyboard & Mouse",
+        "Keyboard",
+        "Mouse",
         "SSD & HDD",
+        "SSD",
+        "HDD",
         "RAM",
         "UPS",
         "AC",
         "CCTV",
         "Kendaraan",
+        "Mobil",
+        "Motor",
         "Furnitur",
+        "Meja",
+        "Kursi",
+        "Lemari",
         "Jaringan",
+        "Router",
+        "Switch",
+        "Access Point",
         "Lainnya",
     ]
     valid_map = {k.lower(): k for k in valid_categories}
@@ -372,6 +386,8 @@ class AssetUpdate(BaseModel):
 class AssetPublic(BaseModel):
     """Representasi JSON aset yang dikembalikan ke frontend."""
 
+    model_config = ConfigDict(extra="allow")
+
     id: int
     id_aset: str
     asset_tag: str = ""
@@ -536,6 +552,36 @@ class AssetPublic(BaseModel):
         norm_status = normalize_asset_status(asset.status)
         norm_kondisi = normalize_asset_condition(asset.kondisi)
 
+        merk_ukuran_val = str(
+            extra.get("merk_ukuran")
+            or (
+                f"{asset.merek} {asset.storage or asset.ram}".strip()
+                if (asset.merek or asset.storage or asset.ram)
+                else asset.nama_aset
+            )
+            or "—"
+        )
+        tipe_memori_val = str(
+            extra.get("tipe_memori") or extra.get("tipe") or asset.model or "—"
+        )
+        jenis_aki_val = str(
+            extra.get("jenis_aki") or asset.baterai or "Satu Aki"
+        )
+        id_pc_val = str(
+            extra.get("id_pc_terhubung")
+            or asset.beban_perangkat
+            or asset.parent_asset_id
+            or "—"
+        )
+        pajak_1 = str(extra.get("pajak_tahunan") or extra.get("masa_pajak") or "")
+        pajak_5 = str(extra.get("pajak_5tahunan") or extra.get("masa_stnk") or "")
+        if pajak_1 and pajak_5:
+            pajak_disp = f"{format_date_id(pajak_1)} / {format_date_id(pajak_5)}"
+        elif pajak_1:
+            pajak_disp = format_date_id(pajak_1)
+        else:
+            pajak_disp = "—"
+
         return cls(
             id=asset.id or 0,
             id_aset=asset.id_aset,
@@ -556,7 +602,7 @@ class AssetPublic(BaseModel):
             kepemilikan=kepemilikan_val,
             lokasi=asset.lokasi,
             detail_lokasi=asset.detail_lokasi,
-            ruangan=asset.detail_lokasi,
+            ruangan=str(extra.get("ruangan") or asset.detail_lokasi or "—"),
             penanggung_jawab=pemakai_val,
             pengguna=pemakai_val,
             digunakan_oleh=pemakai_val,
@@ -572,7 +618,8 @@ class AssetPublic(BaseModel):
             vendor=asset.vendor,
             garansi_sampai=garansi_iso,
             purchase_item_id=asset.purchase_item_id,
-            tracking=asset.tracking or resolve_tracking_mode(asset.kategori, asset.nilai_perolehan),
+            tracking=asset.tracking
+            or resolve_tracking_mode(asset.kategori, asset.nilai_perolehan),
             qty=asset.qty or 1,
             specs=attrs_out,
             terkait_chips=terkait_chips,
@@ -601,15 +648,54 @@ class AssetPublic(BaseModel):
             port_display=asset.port_display,
             konektivitas=konektivitas_list,
             kapasitas_va=asset.kapasitas_va,
-            kapasitas_watt=asset.kapasitas_watt,
+            kapasitas_watt=asset.kapasitas_watt or asset.kapasitas_va,
             baterai=asset.baterai,
             jumlah_baterai=asset.jumlah_baterai,
             beban_perangkat=asset.beban_perangkat,
             ip_address=asset.ip_address,
             mac_address=asset.mac_address,
             koneksi=asset.koneksi,
-            catatan=asset.catatan,
+            catatan=asset.catatan or "—",
             attributes=attrs_out,
+            merk_ukuran=merk_ukuran_val,
+            tipe_memori=tipe_memori_val,
+            jenis_aki=jenis_aki_val,
+            id_pc_terhubung=id_pc_val,
+            terakhir_cleaning=str(extra.get("terakhir_cleaning") or "—"),
+            cleaning_berikutnya=str(extra.get("cleaning_berikutnya") or "—"),
+            jenis_kendaraan=str(
+                extra.get("jenis_kendaraan")
+                or (
+                    asset.kategori
+                    if asset.kategori in ("Mobil", "Motor")
+                    else "—"
+                )
+            ),
+            merk_tipe=str(
+                extra.get("merk_tipe")
+                or f"{asset.merek} {asset.model}".strip()
+                or asset.nama_aset
+            ),
+            plat_nomor=str(
+                extra.get("plat_nomor")
+                or extra.get("nomor_polisi")
+                or (sn_val if sn_val != "-" else "—")
+            ),
+            masa_berlaku_pajak=pajak_disp,
+            terakhir_service=str(extra.get("terakhir_service") or "—"),
+            service_berikutnya=str(extra.get("service_berikutnya") or "—"),
+            jenis_furnitur=str(
+                extra.get("jenis_furnitur")
+                or (
+                    asset.kategori
+                    if asset.kategori in ("Meja", "Kursi", "Lemari")
+                    else "—"
+                )
+            ),
+            jenis_perangkat=str(
+                extra.get("jenis_perangkat") or asset.kategori or "—"
+            ),
+            ip_ssid=str(extra.get("ip_ssid") or asset.ip_address or "—"),
         )
 
 

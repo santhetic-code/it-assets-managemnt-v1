@@ -766,14 +766,64 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
         else:
             row[k] = v if (v is not None and str(v).strip() != "") else "—"
 
+    kat = str(row.get("kategori", ""))
+    st = str(row.get("status", "Digunakan"))
+    if kat == "Server":
+        row["jenis"] = "Backup" if st in ("Cadangan", "Backup") else "Server"
+    elif kat in ("Komputer", "PC"):
+        row["jenis"] = (
+            attrs.get("jenis")
+            or ("Backup" if st in ("Cadangan", "Backup") else "Operasional")
+        )
+
     row["sn_pid"] = row.get("sn_pid") or "—"
     row["digunakan_oleh"] = row.get("digunakan_oleh") or "—"
     row["catatan"] = row.get("catatan") or "—"
+    row["merk_ukuran"] = (
+        attrs.get("merk_ukuran")
+        or row.get("nama_aset")
+        or "—"
+    )
+    row["tipe_memori"] = (
+        attrs.get("tipe_memori") or attrs.get("tipe") or "—"
+    )
+    row["jenis_aki"] = attrs.get("jenis_aki") or "Satu Aki"
+    row["kapasitas_watt"] = (
+        attrs.get("kapasitas_watt") or attrs.get("kapasitas_va") or "—"
+    )
+    row["id_pc_terhubung"] = (
+        attrs.get("id_pc_terhubung")
+        or attrs.get("beban_perangkat")
+        or row.get("parent_asset_id")
+        or "—"
+    )
+    row["terakhir_cleaning"] = attrs.get("terakhir_cleaning") or "—"
+    row["cleaning_berikutnya"] = attrs.get("cleaning_berikutnya") or "—"
+    row["ruangan"] = attrs.get("ruangan") or "—"
+    row["jenis_kendaraan"] = attrs.get("jenis_kendaraan") or kat or "—"
+    row["merk_tipe"] = attrs.get("merk_tipe") or row.get("nama_aset") or "—"
+    row["plat_nomor"] = (
+        attrs.get("plat_nomor") or attrs.get("nomor_polisi") or "—"
+    )
+    row["masa_berlaku_pajak"] = (
+        attrs.get("pajak_tahunan") or attrs.get("masa_pajak") or "—"
+    )
+    row["terakhir_service"] = attrs.get("terakhir_service") or "—"
+    row["service_berikutnya"] = attrs.get("service_berikutnya") or "—"
+    row["jenis_furnitur"] = attrs.get("jenis_furnitur") or kat or "—"
+    row["jenis_perangkat"] = attrs.get("jenis_perangkat") or kat or "—"
+    row["ip_ssid"] = attrs.get("ip_ssid") or "—"
     row["terkait_chips"] = list(row.get("terkait_chips") or [])
-    row["tanggal_masuk_display"] = format_tanggal_id(str(row.get("tanggal_masuk_gudang", "")))
-    row["tanggal_keluar_display"] = format_tanggal_id(str(row.get("tanggal_keluar_gudang", "")))
+    row["tanggal_masuk_display"] = format_tanggal_id(
+        str(row.get("tanggal_masuk_gudang", ""))
+    )
+    row["tanggal_keluar_display"] = format_tanggal_id(
+        str(row.get("tanggal_keluar_gudang", ""))
+    )
     if "ukuran_layar" in attrs:
-        row["ukuran_layar_display"] = format_ukuran_layar(attrs.get("ukuran_layar"))
+        row["ukuran_layar_display"] = format_ukuran_layar(
+            attrs.get("ukuran_layar")
+        )
     else:
         row["ukuran_layar_display"] = "—"
     return row
@@ -794,23 +844,18 @@ def find_sn_duplicate(sn_pid: str, exclude_id: str = "") -> str | None:
 
 
 def get_mock_category_counts() -> dict[str, int]:
-    """Hitung jumlah unit untuk 13 Kategori Aset Baru."""
-    return {
-        "all": len(MOCK_ASSETS),
-        "komputer": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Komputer"),
-        "laptop": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Laptop"),
-        "monitor": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Monitor"),
-        "keyboard-mouse": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Keyboard & Mouse"),
-        "ssd-hdd": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "SSD & HDD"),
-        "ram": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "RAM"),
-        "ups": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "UPS"),
-        "ac": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "AC"),
-        "cctv": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "CCTV"),
-        "kendaraan": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Kendaraan"),
-        "furnitur": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Furnitur"),
-        "jaringan": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Jaringan"),
-        "lainnya": sum(1 for a in MOCK_ASSETS if a.get("kategori") == "Lainnya"),
-    }
+    """Hitung jumlah unit untuk 13 Kategori Aset Baru (mendukung data lama)."""
+    from itam_pro.services.category_config import CATEGORY_CONFIGS
+
+    counts: dict[str, int] = {"all": len(MOCK_ASSETS)}
+    for slug, cfg in CATEGORY_CONFIGS.items():
+        inc = set(cfg["included_categories"])
+        counts[slug] = sum(1 for a in MOCK_ASSETS if a.get("kategori") in inc)
+    counts["pc"] = counts.get("komputer", 0)
+    counts["server"] = sum(
+        1 for a in MOCK_ASSETS if a.get("kategori") == "Server"
+    )
+    return counts
 
 
 _GROUP_CATEGORY_MAP: dict[str, tuple[str, ...]] = {

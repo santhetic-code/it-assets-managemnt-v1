@@ -23,24 +23,32 @@ from itam_pro.components.ui import (
     pill_filter_bar,
     secondary_button,
     stat_card,
+    tab_bar,
 )
 from itam_pro.services.category_config import build_table_columns_for_slug
 from itam_pro.states.asset_state import AssetState
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Space
 
-# Generate daftar kolom statis untuk setiap 13 kategori saat kompilasi
 COLS_ALL = build_table_columns_for_slug("")
-COLS_KOMPUTER = build_table_columns_for_slug("komputer")
+COLS_KOMPUTER_OPS = build_table_columns_for_slug("komputer", "Operasional")
+COLS_KOMPUTER_SRV = build_table_columns_for_slug("komputer", "Server")
+COLS_KOMPUTER_BKP = build_table_columns_for_slug("komputer", "Backup")
 COLS_LAPTOP = build_table_columns_for_slug("laptop")
-COLS_MONITOR = build_table_columns_for_slug("monitor")
-COLS_KBM = build_table_columns_for_slug("keyboard-mouse")
-COLS_SSD_HDD = build_table_columns_for_slug("ssd-hdd")
-COLS_RAM = build_table_columns_for_slug("ram")
-COLS_UPS = build_table_columns_for_slug("ups")
+COLS_MONITOR_USED = build_table_columns_for_slug("monitor", "Digunakan")
+COLS_MONITOR_BKP = build_table_columns_for_slug("monitor", "Tidak Digunakan")
+COLS_KBM_USED = build_table_columns_for_slug("keyboard-mouse", "Digunakan")
+COLS_KBM_BKP = build_table_columns_for_slug("keyboard-mouse", "Tidak Digunakan")
+COLS_SSD_USED = build_table_columns_for_slug("ssd-hdd", "Digunakan")
+COLS_SSD_BKP = build_table_columns_for_slug("ssd-hdd", "Tidak Digunakan")
+COLS_RAM_USED = build_table_columns_for_slug("ram", "Digunakan")
+COLS_RAM_BKP = build_table_columns_for_slug("ram", "Tidak Digunakan")
+COLS_UPS_USED = build_table_columns_for_slug("ups", "Digunakan")
+COLS_UPS_BKP = build_table_columns_for_slug("ups", "Tidak Digunakan")
 COLS_AC = build_table_columns_for_slug("ac")
 COLS_CCTV = build_table_columns_for_slug("cctv")
 COLS_KENDARAAN = build_table_columns_for_slug("kendaraan")
-COLS_FURNITUR = build_table_columns_for_slug("furnitur")
+COLS_FURNITUR_USED = build_table_columns_for_slug("furnitur", "Digunakan")
+COLS_FURNITUR_BKP = build_table_columns_for_slug("furnitur", "Tidak Digunakan")
 COLS_JARINGAN = build_table_columns_for_slug("jaringan")
 COLS_LAINNYA = build_table_columns_for_slug("lainnya")
 
@@ -64,8 +72,8 @@ def _inventory_header() -> rx.Component:
 
 
 def _four_kpi_cards_row() -> rx.Component:
-    """Baris 4 Kartu KPI interaktif: Hero Total Aset (donut % digunakan) + 3 kartu putih."""
-    return rx.box(
+    """Render KPI Card Semua Aset atau KPI spesifik 13 Menu Aset."""
+    all_assets_kpis = rx.box(
         hero_stat_card(
             icon="box",
             label="TOTAL ASET",
@@ -119,14 +127,158 @@ def _four_kpi_cards_row() -> rx.Component:
                 "display": "grid",
                 "grid_template_columns": "1.35fr 1fr 1fr 1fr",
                 "gap": Space.S4,
-                "align_items": "stretch",
-                "@media (max-width: 1099px)": {
-                    "grid_template_columns": "repeat(2, minmax(0, 1fr))",
-                },
-                "@media (max-width: 599px)": {
-                    "grid_template_columns": "1fr",
-                },
             }
+        ),
+    )
+
+    kpi = AssetState.category_kpi_data
+    category_kpis = rx.box(
+        stat_card(
+            icon="box",
+            tone="info",
+            label=kpi["c1_label"],
+            value=kpi["c1_val"],
+            subtext=kpi["c1_sub"],
+        ),
+        stat_card(
+            icon="circle-check",
+            tone="success",
+            label=kpi["c2_label"],
+            value=kpi["c2_val"],
+            subtext=kpi["c2_sub"],
+        ),
+        stat_card(
+            icon="layers",
+            tone="purple",
+            label=kpi["c3_label"],
+            value=kpi["c3_val"],
+            subtext=kpi["c3_sub"],
+        ),
+        rx.cond(
+            kpi["count"] == 4,
+            stat_card(
+                icon="shield",
+                tone="warning",
+                label=kpi["c4_label"],
+                value=kpi["c4_val"],
+                subtext=kpi["c4_sub"],
+            ),
+            rx.fragment(),
+        ),
+        style=rx.Style(
+            {
+                "width": "100%",
+                "display": "grid",
+                "grid_template_columns": rx.cond(
+                    kpi["count"] == 4,
+                    "repeat(4, minmax(0, 1fr))",
+                    "repeat(3, minmax(0, 1fr))",
+                ),
+                "gap": Space.S4,
+            }
+        ),
+    )
+
+    return rx.cond(
+        AssetState.current_slug == "",
+        all_assets_kpis,
+        category_kpis,
+    )
+
+
+def _subcategory_tab_bar() -> rx.Component:
+    """Tab sub-kategori (Operasional/Server/Backup atau Digunakan/Tidak Digunakan)."""
+    komputer_tabs = [
+        {
+            "key": "Operasional",
+            "label": "Operasional",
+            "count": AssetState.tab_counts["Operasional"],
+        },
+        {
+            "key": "Server",
+            "label": "Server",
+            "count": AssetState.tab_counts["Server"],
+        },
+        {
+            "key": "Backup",
+            "label": "Backup",
+            "count": AssetState.tab_counts["Backup"],
+        },
+    ]
+    used_backup_tabs = [
+        {
+            "key": "Digunakan",
+            "label": "Digunakan",
+            "count": AssetState.tab_counts["Digunakan"],
+        },
+        {
+            "key": "Tidak Digunakan",
+            "label": "Tidak di gunakan / backup",
+            "count": AssetState.tab_counts["Tidak Digunakan"],
+        },
+    ]
+
+    return cast(
+        rx.Component,
+        rx.match(
+            AssetState.current_slug,
+            (
+                "komputer",
+                tab_bar(
+                    tabs_with_count=komputer_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "monitor",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "keyboard-mouse",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "ssd-hdd",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "ram",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "ups",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            (
+                "furnitur",
+                tab_bar(
+                    tabs_with_count=used_backup_tabs,
+                    active=AssetState.active_tab,
+                    on_change=AssetState.set_tab,
+                ),
+            ),
+            rx.fragment(),
         ),
     )
 
@@ -169,9 +321,9 @@ def _filter_bar_by_slug() -> rx.Component:
 
 
 def _table_by_slug() -> rx.Component:
-    """Render tabel dengan rx.match agar list kolom dievaluasi dengan aman."""
+    """Render tabel dengan kolom yang otomatis menyesuaikan menu & sub-tab aktif."""
 
-    def _build_table(cols: list[Any]) -> rx.Component:
+    def _build_table(cols: list) -> rx.Component:
         return reusable_data_table(
             columns=cols,
             rows=AssetState.items,
@@ -197,21 +349,70 @@ def _table_by_slug() -> rx.Component:
             on_empty_action=AssetState.reset_filters,
         )
 
+    komputer_table = rx.match(
+        AssetState.active_tab,
+        ("Server", _build_table(COLS_KOMPUTER_SRV)),
+        ("Backup", _build_table(COLS_KOMPUTER_BKP)),
+        _build_table(COLS_KOMPUTER_OPS),
+    )
+
     return cast(
         rx.Component,
         rx.match(
             AssetState.current_slug,
-            ("komputer", _build_table(COLS_KOMPUTER)),
+            ("komputer", komputer_table),
             ("laptop", _build_table(COLS_LAPTOP)),
-            ("monitor", _build_table(COLS_MONITOR)),
-            ("keyboard-mouse", _build_table(COLS_KBM)),
-            ("ssd-hdd", _build_table(COLS_SSD_HDD)),
-            ("ram", _build_table(COLS_RAM)),
-            ("ups", _build_table(COLS_UPS)),
+            (
+                "monitor",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_MONITOR_BKP),
+                    _build_table(COLS_MONITOR_USED),
+                ),
+            ),
+            (
+                "keyboard-mouse",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_KBM_BKP),
+                    _build_table(COLS_KBM_USED),
+                ),
+            ),
+            (
+                "ssd-hdd",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_SSD_BKP),
+                    _build_table(COLS_SSD_USED),
+                ),
+            ),
+            (
+                "ram",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_RAM_BKP),
+                    _build_table(COLS_RAM_USED),
+                ),
+            ),
+            (
+                "ups",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_UPS_BKP),
+                    _build_table(COLS_UPS_USED),
+                ),
+            ),
             ("ac", _build_table(COLS_AC)),
             ("cctv", _build_table(COLS_CCTV)),
             ("kendaraan", _build_table(COLS_KENDARAAN)),
-            ("furnitur", _build_table(COLS_FURNITUR)),
+            (
+                "furnitur",
+                rx.cond(
+                    AssetState.active_tab == "Tidak Digunakan",
+                    _build_table(COLS_FURNITUR_BKP),
+                    _build_table(COLS_FURNITUR_USED),
+                ),
+            ),
             ("jaringan", _build_table(COLS_JARINGAN)),
             ("lainnya", _build_table(COLS_LAINNYA)),
             _build_table(COLS_ALL),
@@ -225,6 +426,7 @@ def assets_view_page() -> rx.Component:
         _inventory_header(),
         _four_kpi_cards_row(),
         rx.box(
+            _subcategory_tab_bar(),
             _filter_bar_by_slug(),
             _table_by_slug(),
             table_pagination(

@@ -44,17 +44,29 @@ class CategoryConfig(TypedDict, total=False):
 
 CATEGORY_PREFIX_MAP: dict[str, str] = {
     "Komputer": "PC",
+    "PC": "PC",
+    "Server": "SRV",
     "Laptop": "LPT",
     "Monitor": "MON",
     "Keyboard & Mouse": "KBM",
+    "Keyboard": "KBD",
+    "Mouse": "MSE",
     "SSD & HDD": "SSD",
+    "SSD": "SSD",
+    "HDD": "HDD",
     "RAM": "RAM",
     "UPS": "UPS",
     "AC": "AC",
     "CCTV": "CTV",
     "Kendaraan": "KND",
+    "Mobil": "KND",
+    "Motor": "KND",
     "Furnitur": "FUR",
+    "Meja": "FUR",
+    "Kursi": "FUR",
+    "Lemari": "FUR",
     "Jaringan": "NET",
+    "Router": "RTR",
     "Lainnya": "AST",
 }
 
@@ -375,10 +387,10 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "komputer",
         "code": "PC",
         "name": "Komputer",
-        "subtitle": "Daftar unit Komputer",
+        "subtitle": "Inventaris Komputer Operasional, Server, dan Backup.",
         "add_button_label": "+ Tambah Komputer",
         "pinned": True,
-        "included_categories": ["Komputer"],
+        "included_categories": ["Komputer", "PC", "Server"],
         "view_columns": [
             "id_aset",
             "digunakan_oleh",
@@ -389,7 +401,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
             "mainboard",
             "hdd_ssd",
         ],
-        "tab_field": "kategori_sub",
+        "tab_field": "jenis",
         "tab_options": ["Operasional", "Server", "Backup"],
         "fields": KOMPUTER_FIELDS,
     },
@@ -397,18 +409,25 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "laptop",
         "code": "LPT",
         "name": "Laptop",
-        "subtitle": "Daftar unit Laptop",
+        "subtitle": "Inventaris unit Laptop operasional.",
         "add_button_label": "+ Tambah Laptop",
         "pinned": True,
         "included_categories": ["Laptop"],
-        "view_columns": ["id_aset", "digunakan_oleh", "os", "merk", "lokasi", "catatan"],
+        "view_columns": [
+            "id_aset",
+            "digunakan_oleh",
+            "os",
+            "merk",
+            "lokasi",
+            "catatan",
+        ],
         "fields": LAPTOP_FIELDS,
     },
     "monitor": {
         "slug": "monitor",
         "code": "MON",
         "name": "Monitor",
-        "subtitle": "Daftar unit Monitor",
+        "subtitle": "Inventaris unit Monitor yang digunakan dan backup.",
         "add_button_label": "+ Tambah Monitor",
         "pinned": True,
         "included_categories": ["Monitor"],
@@ -430,10 +449,10 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "keyboard-mouse",
         "code": "KBM",
         "name": "Keyboard & Mouse",
-        "subtitle": "Daftar Keyboard dan Mouse",
+        "subtitle": "Inventaris perangkat Keyboard dan Mouse.",
         "add_button_label": "+ Tambah KBM",
         "pinned": True,
-        "included_categories": ["Keyboard & Mouse"],
+        "included_categories": ["Keyboard & Mouse", "Keyboard", "Mouse"],
         "view_columns": ["merk", "digunakan_oleh", "lokasi", "catatan"],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
@@ -443,11 +462,17 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "ssd-hdd",
         "code": "SSD",
         "name": "SSD & HDD",
-        "subtitle": "Daftar penyimpanan",
+        "subtitle": "Inventaris media penyimpanan SSD dan HDD.",
         "add_button_label": "+ Tambah SSD/HDD",
         "pinned": True,
-        "included_categories": ["SSD & HDD"],
-        "view_columns": ["merk_ukuran", "sn_pid", "digunakan_oleh", "lokasi", "catatan"],
+        "included_categories": ["SSD & HDD", "SSD", "HDD", "SSD/HDD"],
+        "view_columns": [
+            "merk_ukuran",
+            "sn_pid",
+            "digunakan_oleh",
+            "lokasi",
+            "catatan",
+        ],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
         "fields": SSD_RAM_FIELDS,
@@ -456,11 +481,16 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "ram",
         "code": "RAM",
         "name": "RAM",
-        "subtitle": "Daftar keping RAM",
+        "subtitle": "Inventaris modul memori RAM.",
         "add_button_label": "+ Tambah RAM",
         "pinned": True,
         "included_categories": ["RAM"],
-        "view_columns": ["merk_ukuran", "digunakan_oleh", "tipe_memori", "lokasi", "catatan"],
+        "view_columns": [
+            "merk_ukuran",
+            "digunakan_oleh",
+            "tipe_memori",
+            "catatan",
+        ],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
         "fields": SSD_RAM_FIELDS,
@@ -469,7 +499,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "ups",
         "code": "UPS",
         "name": "UPS",
-        "subtitle": "Daftar perangkat UPS",
+        "subtitle": "Inventaris perangkat cadangan daya UPS.",
         "add_button_label": "+ Tambah UPS",
         "pinned": True,
         "included_categories": ["UPS"],
@@ -479,7 +509,6 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
             "jenis_aki",
             "kapasitas_watt",
             "id_pc_terhubung",
-            "lokasi",
             "catatan",
         ],
         "tab_field": "status",
@@ -490,7 +519,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "ac",
         "code": "AC",
         "name": "AC",
-        "subtitle": "Daftar unit pendingin ruangan",
+        "subtitle": "Inventaris unit pendingin ruangan (AC).",
         "add_button_label": "+ Tambah AC",
         "pinned": True,
         "included_categories": ["AC"],
@@ -508,7 +537,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "cctv",
         "code": "CTV",
         "name": "CCTV",
-        "subtitle": "Daftar kamera pengawas",
+        "subtitle": "Inventaris titik kamera pengawas CCTV.",
         "add_button_label": "+ Tambah CCTV",
         "pinned": True,
         "included_categories": ["CCTV"],
@@ -519,10 +548,10 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "kendaraan",
         "code": "KND",
         "name": "Kendaraan",
-        "subtitle": "Daftar kendaraan operasional",
+        "subtitle": "Inventaris kendaraan operasional Motor dan Mobil.",
         "add_button_label": "+ Tambah Kendaraan",
         "pinned": True,
-        "included_categories": ["Kendaraan"],
+        "included_categories": ["Kendaraan", "Mobil", "Motor"],
         "view_columns": [
             "jenis_kendaraan",
             "merk_tipe",
@@ -538,11 +567,17 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "furnitur",
         "code": "FUR",
         "name": "Furnitur",
-        "subtitle": "Daftar inventaris furnitur",
+        "subtitle": "Inventaris Meja, Kursi, dan Lemari.",
         "add_button_label": "+ Tambah Furnitur",
         "pinned": True,
-        "included_categories": ["Furnitur"],
-        "view_columns": ["jenis_furnitur", "digunakan_oleh", "kondisi", "lokasi", "catatan"],
+        "included_categories": ["Furnitur", "Meja", "Kursi", "Lemari"],
+        "view_columns": [
+            "jenis_furnitur",
+            "digunakan_oleh",
+            "kondisi",
+            "lokasi",
+            "catatan",
+        ],
         "tab_field": "status",
         "tab_options": ["Digunakan", "Tidak Digunakan"],
         "fields": FURNITUR_FIELDS,
@@ -551,10 +586,16 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "jaringan",
         "code": "NET",
         "name": "Jaringan",
-        "subtitle": "Daftar perangkat jaringan",
+        "subtitle": "Inventaris perangkat jaringan, router, switch, dan AP.",
         "add_button_label": "+ Tambah Jaringan",
         "pinned": True,
-        "included_categories": ["Jaringan"],
+        "included_categories": [
+            "Jaringan",
+            "Router",
+            "Switch",
+            "Router/Switch",
+            "Access Point",
+        ],
         "view_columns": [
             "jenis_perangkat",
             "merk_tipe",
@@ -570,10 +611,10 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "slug": "lainnya",
         "code": "AST",
         "name": "Lainnya",
-        "subtitle": "Daftar aset kustom lainnya",
-        "add_button_label": "+ Tambah Kustom",
+        "subtitle": "Tabel kustom untuk aset di luar 12 menu utama.",
+        "add_button_label": "+ Tambah Aset Kustom",
         "pinned": True,
-        "included_categories": ["Lainnya"],
+        "included_categories": ["Lainnya", "Aset lain"],
         "view_columns": ["nama_aset", "lokasi", "catatan"],
         "fields": [],
     },
@@ -581,9 +622,120 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
 
 
 DEFAULT_HIDDEN_COLUMNS_BY_SLUG: dict[str, list[str]] = {
-    slug: [] for slug in CATEGORY_CONFIGS.keys()
+    slug: [] for slug in CATEGORY_CONFIGS
 }
 DEFAULT_HIDDEN_COLUMNS_BY_SLUG[""] = []
+
+_SUBTAB_COLUMNS: dict[tuple[str, str], list[str]] = {
+    ("komputer", "Operasional"): [
+        "id_aset",
+        "digunakan_oleh",
+        "os",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+    ],
+    ("komputer", "Server"): [
+        "id_aset",
+        "nama_aset",
+        "os",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+    ],
+    ("komputer", "Backup"): [
+        "id_aset",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+    ],
+    ("monitor", "Digunakan"): [
+        "id_aset",
+        "merk",
+        "sn_pid",
+        "ukuran_layar",
+        "konektivitas",
+        "digunakan_oleh",
+        "lokasi",
+        "catatan",
+    ],
+    ("monitor", "Tidak Digunakan"): [
+        "id_aset",
+        "merk",
+        "sn_pid",
+        "ukuran_layar",
+        "konektivitas",
+        "lokasi",
+        "catatan",
+    ],
+    ("keyboard-mouse", "Digunakan"): [
+        "merk",
+        "digunakan_oleh",
+        "lokasi",
+        "catatan",
+    ],
+    ("keyboard-mouse", "Tidak Digunakan"): ["merk", "lokasi", "catatan"],
+    ("ssd-hdd", "Digunakan"): [
+        "merk_ukuran",
+        "sn_pid",
+        "digunakan_oleh",
+        "lokasi",
+        "catatan",
+    ],
+    ("ssd-hdd", "Tidak Digunakan"): [
+        "merk_ukuran",
+        "sn_pid",
+        "lokasi",
+        "catatan",
+    ],
+    ("ram", "Digunakan"): [
+        "merk_ukuran",
+        "digunakan_oleh",
+        "tipe_memori",
+        "catatan",
+    ],
+    ("ram", "Tidak Digunakan"): [
+        "merk_ukuran",
+        "tipe_memori",
+        "lokasi",
+        "catatan",
+    ],
+    ("ups", "Digunakan"): [
+        "id_aset",
+        "merk",
+        "jenis_aki",
+        "kapasitas_watt",
+        "id_pc_terhubung",
+        "catatan",
+    ],
+    ("ups", "Tidak Digunakan"): [
+        "id_aset",
+        "merk",
+        "jenis_aki",
+        "kapasitas_watt",
+        "lokasi",
+        "catatan",
+    ],
+    ("furnitur", "Digunakan"): [
+        "jenis_furnitur",
+        "digunakan_oleh",
+        "kondisi",
+        "lokasi",
+        "catatan",
+    ],
+    ("furnitur", "Tidak Digunakan"): [
+        "jenis_furnitur",
+        "kondisi",
+        "lokasi",
+        "catatan",
+    ],
+}
 
 
 def get_prefix_for_category(kategori: str) -> str:
@@ -597,7 +749,7 @@ def get_config_by_slug(slug: str) -> CategoryConfig | None:
 
 
 def get_config_for_category_name(kategori: str) -> CategoryConfig | None:
-    """Cari konfigurasi berdasarkan nama kategori aset (mis. 'PC' atau 'Server' -> pc)."""
+    """Cari konfigurasi berdasarkan nama kategori aset."""
     for cfg in CATEGORY_CONFIGS.values():
         if kategori in cfg["included_categories"]:
             return cfg
@@ -609,16 +761,56 @@ def get_pinned_categories() -> list[CategoryConfig]:
     return [cfg for cfg in CATEGORY_CONFIGS.values() if cfg["pinned"]]
 
 
-def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
-    """Bangun kolom data_table dinamis berdasarkan view_columns di konfigurasi kategori."""
-    cfg = get_config_by_slug(slug)
-    col_keys = cfg["view_columns"] if cfg else DEFAULT_VIEW_COLUMNS
+def build_table_columns_for_slug(
+    slug: str,
+    sub_tab: str = "",
+) -> list[ColumnDef]:
+    """Bangun kolom data_table sesuai menu aset dan sub-kategori (tab) aktif."""
+    clean_slug = slug.lower().strip()
+    cfg = get_config_by_slug(clean_slug)
+    if (clean_slug, sub_tab) in _SUBTAB_COLUMNS:
+        col_keys = _SUBTAB_COLUMNS[(clean_slug, sub_tab)]
+    elif cfg:
+        col_keys = cfg["view_columns"]
+    else:
+        col_keys = [
+            "id_aset",
+            "nama_aset",
+            "kategori",
+            "digunakan_oleh",
+            "lokasi",
+            "status",
+            "catatan",
+        ]
+
+    id_header = {
+        "komputer": "ID ASET KOMPUTER",
+        "laptop": "ID ASET LAPTOP",
+        "monitor": "ID ASET MONITOR",
+        "ups": "ID ASET UPS",
+    }.get(clean_slug, "ID ASET")
+
+    user_header = {
+        "komputer": "USER / PENGGUNA",
+        "ssd-hdd": "DIGUNAKAN (ID ASET KOMPUTER)",
+        "ram": "DIGUNAKAN (ID PC)",
+        "furnitur": "DIGUNAKAN (USER)",
+    }.get(clean_slug, "PENGGUNA")
+
+    nama_header = "NAMA SERVER" if clean_slug == "komputer" else "NAMA ASET"
+    sn_header = "NOMOR SERI" if clean_slug else "SN / PID"
+    merk_ukuran_header = (
+        "MERK SERTA UKURAN RAM"
+        if clean_slug == "ram"
+        else "MERK SERTA KAPASITAS"
+    )
+    tipe_header = "TIPE RAM" if clean_slug == "ram" else "TIPE"
 
     col_map: dict[str, ColumnDef] = {
         "id_aset": {
             "key": "id_aset",
-            "header": "ASET ID",
-            "width": "115px",
+            "header": id_header,
+            "width": "135px",
             "render_type": "mono_blue",
             "sticky_left": True,
             "sortable": True,
@@ -626,7 +818,7 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
         },
         "nama_aset": {
             "key": "nama_aset",
-            "header": "NAMA ASET",
+            "header": nama_header,
             "width": "210px",
             "render_type": "bold",
             "sortable": True,
@@ -634,51 +826,91 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
         "kategori": {
             "key": "kategori",
             "header": "KATEGORI",
-            "width": "120px",
+            "width": "125px",
             "render_type": "badge",
         },
-        "sn_pid": {"key": "sn_pid", "header": "SN / PID", "width": "150px", "render_type": "text"},
+        "sn_pid": {
+            "key": "sn_pid",
+            "header": sn_header,
+            "width": "150px",
+            "render_type": "text",
+        },
         "digunakan_oleh": {
             "key": "digunakan_oleh",
-            "header": "PENGGUNA / PENEMPATAN",
+            "header": user_header,
             "width": "200px",
             "render_type": "text",
         },
-        "lokasi": {"key": "lokasi", "header": "LOKASI", "width": "150px", "render_type": "text"},
+        "lokasi": {
+            "key": "lokasi",
+            "header": "LOKASI",
+            "width": "150px",
+            "render_type": "text",
+        },
         "status": {
             "key": "status",
             "header": "STATUS",
-            "width": "140px",
+            "width": "135px",
             "render_type": "status_badge",
         },
         "kondisi": {
             "key": "kondisi",
             "header": "KONDISI",
-            "width": "130px",
+            "width": "135px",
             "render_type": "condition_badge",
         },
         "catatan": {
             "key": "catatan",
             "header": "KETERANGAN",
-            "width": "180px",
+            "width": "190px",
             "render_type": "text",
         },
-        "os": {"key": "os", "header": "OS", "width": "140px", "render_type": "text"},
-        "ram": {"key": "ram", "header": "RAM", "width": "120px", "render_type": "text"},
-        "vga": {"key": "vga", "header": "VGA", "width": "140px", "render_type": "text"},
-        "cpu": {"key": "cpu", "header": "PROCESSOR", "width": "160px", "render_type": "text"},
+        "os": {
+            "key": "os",
+            "header": "OPERASI SYSTEM",
+            "width": "155px",
+            "render_type": "text",
+        },
+        "ram": {
+            "key": "ram",
+            "header": "RAM",
+            "width": "130px",
+            "render_type": "text",
+        },
+        "vga": {
+            "key": "vga",
+            "header": "VGA",
+            "width": "145px",
+            "render_type": "text",
+        },
+        "cpu": {
+            "key": "cpu",
+            "header": "PROCESSOR",
+            "width": "165px",
+            "render_type": "text",
+        },
         "mainboard": {
             "key": "mainboard",
             "header": "MAINBOARD",
             "width": "160px",
             "render_type": "text",
         },
-        "hdd_ssd": {"key": "hdd_ssd", "header": "STORAGE", "width": "150px", "render_type": "text"},
-        "merk": {"key": "merk", "header": "MERK", "width": "130px", "render_type": "text"},
+        "hdd_ssd": {
+            "key": "hdd_ssd",
+            "header": "SSD/HDD",
+            "width": "150px",
+            "render_type": "text",
+        },
+        "merk": {
+            "key": "merk",
+            "header": "MERK",
+            "width": "140px",
+            "render_type": "text",
+        },
         "ukuran_layar": {
             "key": "ukuran_layar_display",
-            "header": "UKURAN",
-            "width": "100px",
+            "header": "UKURAN LAYAR",
+            "width": "120px",
             "render_type": "text",
         },
         "konektivitas": {
@@ -689,32 +921,32 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
         },
         "merk_ukuran": {
             "key": "merk_ukuran",
-            "header": "MERK & KAPASITAS",
-            "width": "170px",
-            "render_type": "text",
+            "header": merk_ukuran_header,
+            "width": "185px",
+            "render_type": "bold",
         },
         "tipe_memori": {
             "key": "tipe_memori",
-            "header": "TIPE",
-            "width": "110px",
+            "header": tipe_header,
+            "width": "120px",
             "render_type": "text",
         },
         "jenis_aki": {
             "key": "jenis_aki",
-            "header": "JENIS AKI",
-            "width": "130px",
+            "header": "KATEGORI AKI",
+            "width": "135px",
             "render_type": "text",
         },
         "kapasitas_watt": {
             "key": "kapasitas_watt",
-            "header": "KAPASITAS (W)",
-            "width": "140px",
+            "header": "KAPASITAS (WATT)",
+            "width": "145px",
             "render_type": "text",
         },
         "id_pc_terhubung": {
             "key": "id_pc_terhubung",
             "header": "ID PC",
-            "width": "130px",
+            "width": "140px",
             "render_type": "mono_blue",
         },
         "terakhir_cleaning": {
@@ -726,62 +958,67 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
         "cleaning_berikutnya": {
             "key": "cleaning_berikutnya",
             "header": "CLEANING BERIKUTNYA",
+            "width": "170px",
+            "render_type": "text",
+        },
+        "ruangan": {
+            "key": "ruangan",
+            "header": "RUANGAN",
             "width": "160px",
             "render_type": "text",
         },
-        "ruangan": {"key": "ruangan", "header": "RUANGAN", "width": "150px", "render_type": "text"},
         "jenis_kendaraan": {
             "key": "jenis_kendaraan",
-            "header": "JENIS",
-            "width": "120px",
-            "render_type": "text",
+            "header": "JENIS KENDARAAN",
+            "width": "140px",
+            "render_type": "badge",
         },
         "merk_tipe": {
             "key": "merk_tipe",
             "header": "MERK & TIPE",
-            "width": "170px",
-            "render_type": "text",
+            "width": "175px",
+            "render_type": "bold",
         },
         "plat_nomor": {
             "key": "plat_nomor",
             "header": "PLAT NOMOR",
             "width": "130px",
-            "render_type": "text",
+            "render_type": "mono_blue",
         },
         "pajak_tahunan": {
-            "key": "pajak_tahunan",
-            "header": "PAJAK TAHUNAN",
-            "width": "150px",
+            "key": "masa_berlaku_pajak",
+            "header": "MASA BERLAKU PAJAK",
+            "width": "185px",
             "render_type": "text",
         },
         "terakhir_service": {
             "key": "terakhir_service",
             "header": "TERAKHIR SERVICE",
-            "width": "160px",
+            "width": "155px",
             "render_type": "text",
         },
         "service_berikutnya": {
             "key": "service_berikutnya",
             "header": "SERVICE BERIKUTNYA",
-            "width": "160px",
+            "width": "165px",
             "render_type": "text",
         },
         "jenis_furnitur": {
             "key": "jenis_furnitur",
             "header": "JENIS FURNITUR",
-            "width": "140px",
-            "render_type": "text",
+            "width": "145px",
+            "render_type": "badge",
         },
         "jenis_perangkat": {
             "key": "jenis_perangkat",
             "header": "JENIS PERANGKAT",
             "width": "150px",
-            "render_type": "text",
+            "render_type": "badge",
         },
         "ip_ssid": {
             "key": "ip_ssid",
-            "header": "IP / SSID",
-            "width": "140px",
+            "header": "IP ADDRESS / SSID",
+            "width": "155px",
             "render_type": "text",
         },
     }
@@ -791,7 +1028,6 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
         if k in col_map:
             result.append(col_map[k])
         else:
-            # Fallback untuk field tak terdaftar
             result.append(
                 {
                     "key": k,
@@ -800,7 +1036,6 @@ def build_table_columns_for_slug(slug: str) -> list[ColumnDef]:
                     "render_type": "text",
                 }
             )
-
     return result
 
 
