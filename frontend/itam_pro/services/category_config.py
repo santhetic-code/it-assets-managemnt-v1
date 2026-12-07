@@ -8,7 +8,6 @@ from typing import Literal, NotRequired, Required, TypedDict
 from itam_pro.components.tables.data_table import ColumnDef
 from itam_pro.components.tables.filter_bar import ColumnToggleOption
 from itam_pro.services.mock.master_data import (
-    MASTER_KONEKTIVITAS_MONITOR,
     MASTER_MERK_MONITOR,
 )
 

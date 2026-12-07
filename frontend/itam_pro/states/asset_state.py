@@ -36,7 +36,6 @@ from itam_pro.services.mock.master_data import (
 )
 from itam_pro.services.mock.seed import format_ukuran_layar
 from itam_pro.services.router_utils import get_current_params, get_current_raw_path
-from itam_pro.services.validators import validate_asset_business_rules
 
 _DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
     "all": 0,
@@ -155,13 +154,13 @@ class AssetState(rx.State):
     # Field Inti pada Form
     form_id_aset: str = ""
     form_nama_aset: str = ""
-    form_kategori: str = "PC"
+    form_kategori: str = "Komputer"
     form_sn_pid: str = ""
     form_tanggal_masuk: str = "2026-10-22"
     form_tanggal_keluar: str = ""
     form_kepemilikan: str = "XML"
-    form_lokasi: str = "Kantor Blok 14"
-    form_kondisi: str = "Baru"
+    form_lokasi: str = "Blok 12"
+    form_kondisi: str = "Baik"
     form_status: str = "Digunakan"
     form_digunakan_oleh: str = ""
     form_catatan: str = ""
@@ -1863,8 +1862,8 @@ class AssetState(rx.State):
             clean_custom: list[dict[str, str]] = []
             summary_parts: list[str] = []
             for row in self.form_custom_fields:
-                lbl = str(row.get("label", "")).strip()
-                val = str(row.get("value", "")).strip()
+                lbl = row.get("label", "").strip()
+                val = row.get("value", "").strip()
                 if lbl:
                     clean_custom.append({"label": lbl, "value": val or "—"})
                     summary_parts.append(f"{lbl}: {val or '—'}")

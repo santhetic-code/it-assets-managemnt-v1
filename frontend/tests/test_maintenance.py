@@ -18,17 +18,23 @@ from itam_pro.services.mock.maintenance_mock import (
 
 
 def test_printer_category_config() -> None:
-    """1. Uji konfigurasi kategori Printer & Scanner."""
-    cfg = get_config_by_slug("printer")
-    assert cfg is not None
-    assert cfg["name"] == "Printer"
-    assert cfg["code"] == "PRN"
-    assert cfg["tab_field"] == "jenis"
-    assert "LaserJet" in cfg["tab_options"]
-    assert "Printer" in cfg["included_categories"]
-    assert "Scanner" in cfg["included_categories"]
-    assert CATEGORY_PREFIX_MAP.get("Printer") == "PRN"
-    assert CATEGORY_PREFIX_MAP.get("Scanner") == "SCN"
+    """1. Uji konfigurasi 13 kategori aset & kategori terhubung Maintenance (AC & Kendaraan)."""
+    ac_cfg = get_config_by_slug("ac")
+    assert ac_cfg is not None
+    assert ac_cfg["name"] == "AC"
+    assert ac_cfg["code"] == "AC"
+    assert "AC" in ac_cfg["included_categories"]
+    assert "terakhir_cleaning" in ac_cfg["view_columns"]
+    assert "cleaning_berikutnya" in ac_cfg["view_columns"]
+
+    knd_cfg = get_config_by_slug("kendaraan")
+    assert knd_cfg is not None
+    assert knd_cfg["name"] == "Kendaraan"
+    assert knd_cfg["code"] == "KND"
+    assert "terakhir_service" in knd_cfg["view_columns"]
+    assert "service_berikutnya" in knd_cfg["view_columns"]
+    assert CATEGORY_PREFIX_MAP.get("AC") == "AC"
+    assert CATEGORY_PREFIX_MAP.get("Kendaraan") == "KND"
 
 
 def test_calculate_plan_status() -> None:

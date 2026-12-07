@@ -148,7 +148,7 @@ def test_validation_rejects_invalid_category_and_location(
         headers=headers,
         json={
             "nama_aset": "Aset Aneh",
-            "kategori": "Kendaraan",
+            "kategori": "KategoriTidakValid",
             "lokasi": "Head Office (Office Blok 14)",
         },
     )
