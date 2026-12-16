@@ -597,7 +597,12 @@ class AssetState(rx.State):
                 "c3_sub": "",
             }
         if slug == "cctv":
-            aktif = sum(1 for r in rows if str(r.get("status", "")).lower() in ("aktif", "digunakan"))
+            aktif = sum(
+                1
+                for r in rows
+                if str(r.get("status", "")).lower()
+                in ("aktif", "digunakan")
+            )
             pct = round((aktif / cat_total) * 100) if cat_total > 0 else 0
             perbaikan = sum(1 for r in rows if "perbaikan" in str(r.get("status", "")).lower())
             rusak = sum(1 for r in rows if "rusak" in str(r.get("status", "")).lower())
@@ -663,7 +668,12 @@ class AssetState(rx.State):
                 "c3_sub": "",
             }
         if slug == "jaringan":
-            with_ip = sum(1 for r in rows if str(r.get("ip_ssid", "")).strip() not in ("", "—", "-"))
+            with_ip = sum(
+                1
+                for r in rows
+                if str(r.get("ip_ssid", "")).strip()
+                not in ("", "—", "-")
+            )
             pct = round((with_ip / cat_total) * 100) if cat_total > 0 else 0
             ruko = sum(1 for r in rows if "ruko" in str(r.get("lokasi", "")).lower())
             return {

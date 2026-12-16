@@ -151,7 +151,7 @@ def _four_kpi_cards_row() -> rx.Component:
             subtext=kpi["c1_sub"],
         ),
         rx.cond(
-            kpi["count"] >= 2,
+            kpi["count"].to(int) >= 2,
             stat_card(
                 icon="layers",
                 tone="purple",
@@ -162,7 +162,7 @@ def _four_kpi_cards_row() -> rx.Component:
             rx.fragment(),
         ),
         rx.cond(
-            kpi["count"] == 3,
+            kpi["count"].to(int) == 3,
             stat_card(
                 icon="shield",
                 tone="info",
@@ -177,10 +177,10 @@ def _four_kpi_cards_row() -> rx.Component:
                 "width": "100%",
                 "display": "grid",
                 "grid_template_columns": rx.cond(
-                    kpi["count"] == 3,
+                    kpi["count"].to(int) == 3,
                     "1.35fr 1fr 1fr 1fr",
                     rx.cond(
-                        kpi["count"] == 2,
+                        kpi["count"].to(int) == 2,
                         "1.35fr 1fr 1fr",
                         "1.35fr 1fr",
                     ),
