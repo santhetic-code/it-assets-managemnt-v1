@@ -198,3 +198,175 @@ def test_rbac_permissions_on_assets(client: TestClient, session: Session) -> Non
     # Administrator boleh DELETE (200)
     assert client.delete(f"/api/v1/assets/{code}", headers=admin_h).status_code == 200
     assert client.get(f"/api/v1/assets/{code}", headers=viewer_h).status_code == 404
+
+
+def test_put_and_patch_attributes_update_and_clear_columns(
+    client: TestClient,
+    session: Session,
+) -> None:
+    headers = _auth_headers(session, "editor_attr", UserRole.MEMBER)
+
+    created = client.post(
+        "/api/v1/assets",
+        headers=headers,
+        json={
+            "nama_aset": "PC Operasional 1",
+            "kategori": "Komputer",
+            "lokasi": "Blok 14",
+            "digunakan_oleh": "Budi",
+            "attributes": {
+                "jenis": "Operasional",
+                "cpu": "Intel Core i5-12400",
+                "mainboard": "ASUS Prime H610M",
+                "ram": "16GB DDR4",
+                "hdd_ssd": "NVMe 512GB",
+                "vga": "GTX 1650",
+                "os": "Windows 10 Pro",
+                "merk": "Rakitan",
+                "tipe_model": "Tower",
+                "ukuran_layar": "24",
+                "konektivitas": ["HDMI", "VGA"],
+            },
+        },
+    )
+    assert created.status_code == 201
+    code = created.json()["id_aset"]
+    assert code == "PC-001"
+
+    put_res = client.put(
+        f"/api/v1/assets/{code}",
+        headers=headers,
+        json={
+            "attributes": {
+                "cpu": "Intel Core i7-13700",
+                "mainboard": "MSI PRO B760M",
+                "ram": "32GB DDR5",
+                "hdd_ssd": "NVMe 1TB",
+                "vga": "RTX 3060",
+                "os": "Windows 11 Pro",
+                "merk": "Custom Pro",
+                "tipe_model": "Workstation",
+                "ukuran_layar": "27",
+                "konektivitas": ["HDMI", "DVI"],
+            }
+        },
+    )
+    assert put_res.status_code == 200
+
+    got = client.get(f"/api/v1/assets/{code}", headers=headers)
+    assert got.status_code == 200
+    data = got.json()
+    assert data["ram"] == "32GB DDR5"
+    assert data["os"] == "Windows 11 Pro"
+    assert data["processor"] == "Intel Core i7-13700"
+    assert data["motherboard"] == "MSI PRO B760M"
+    assert data["storage"] == "NVMe 1TB"
+    assert data["gpu"] == "RTX 3060"
+    assert data["merek"] == "Custom Pro"
+    assert data["model"] == "Workstation"
+    assert data["ukuran_layar"] == "27"
+    assert data["konektivitas"] == ["HDMI", "DVI"]
+    assert data["attributes"]["ram"] == "32GB DDR5"
+    assert data["attributes"]["os"] == "Windows 11 Pro"
+
+    # PATCH mengosongkan kolom lewat attributes harus benar-benar mengosongkan nilai
+    patch_res = client.patch(
+        f"/api/v1/assets/{code}",
+        headers=headers,
+        json={
+            "attributes": {
+                "ram": "",
+                "os": "",
+                "vga": "",
+                "konektivitas": [],
+            }
+        },
+    )
+    assert patch_res.status_code == 200
+    got_cleared = client.get(f"/api/v1/assets/{code}", headers=headers).json()
+    assert got_cleared["ram"] == "—"
+    assert got_cleared["os"] == "—"
+    assert got_cleared["gpu"] == ""
+    assert got_cleared["konektivitas"] == []
+    assert got_cleared["attributes"]["ram"] == ""
+    assert got_cleared["attributes"]["os"] == ""
+
+
+def test_post_and_put_ups_kapasitas_watt(client: TestClient, session: Session) -> None:
+    headers = _auth_headers(session, "editor_ups", UserRole.MEMBER)
+
+    created = client.post(
+        "/api/v1/assets",
+        headers=headers,
+        json={
+            "nama_aset": "UPS APC 650W",
+            "kategori": "UPS",
+            "lokasi": "Blok 14",
+            "status": "Digunakan",
+            "attributes": {
+                "merk": "APC",
+                "jenis_aki": "Satu Aki",
+                "kapasitas_watt": "650",
+                "id_pc_terhubung": "PC-001",
+            },
+        },
+    )
+    assert created.status_code == 201
+    code = created.json()["id_aset"]
+    assert created.json()["kapasitas_watt"] == 650
+
+    got = client.get(f"/api/v1/assets/{code}", headers=headers)
+    assert got.status_code == 200
+    assert got.json()["kapasitas_watt"] == 650
+    assert got.json()["attributes"]["kapasitas_watt"] == 650
+
+    updated = client.put(
+        f"/api/v1/assets/{code}",
+        headers=headers,
+        json={"attributes": {"kapasitas_watt": "900"}},
+    )
+    assert updated.status_code == 200
+    assert client.get(f"/api/v1/assets/{code}", headers=headers).json()["kapasitas_watt"] == 900
+
+    cleared = client.patch(
+        f"/api/v1/assets/{code}",
+        headers=headers,
+        json={"attributes": {"kapasitas_watt": ""}},
+    )
+    assert cleared.status_code == 200
+    assert client.get(f"/api/v1/assets/{code}", headers=headers).json()["kapasitas_watt"] == 0
+
+
+def test_asset_id_prefixes_and_three_digits(client: TestClient, session: Session) -> None:
+    headers = _auth_headers(session, "editor_prefix", UserRole.MEMBER)
+
+    cases = [
+        ("Komputer", {"jenis": "Operasional"}, "PC-001"),
+        ("Komputer", {"jenis": "Backup"}, "PC-002"),
+        ("Komputer", {"jenis": "Server"}, "SRV-001"),
+        ("Laptop", {}, "LTP-001"),
+        ("Monitor", {}, "MON-001"),
+        ("Keyboard & Mouse", {}, "KBM-001"),
+        ("SSD & HDD", {}, "SSD-001"),
+        ("RAM", {}, "RAM-001"),
+        ("UPS", {}, "UPS-001"),
+        ("AC", {}, "AC-001"),
+        ("CCTV", {}, "CCTV-001"),
+        ("Kendaraan", {}, "KND-001"),
+        ("Furnitur", {}, "FUR-001"),
+        ("Jaringan", {}, "NET-001"),
+        ("Lainnya", {}, "AST-001"),
+    ]
+    for kategori, attrs, expected_id in cases:
+        res = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Uji {kategori} {expected_id}",
+                "kategori": kategori,
+                "lokasi": "Blok 14",
+                "attributes": attrs,
+            },
+        )
+        assert res.status_code == 201, f"Gagal membuat {kategori}: {res.text}"
+        assert res.json()["id_aset"] == expected_id

@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.core.master_data import (
     ASSET_CONDITIONS,
@@ -72,36 +72,68 @@ def _validate_category(val: str) -> str:
     return valid_map[cleaned.lower()]
 
 
+def _parse_nonneg_int(val: Any) -> int:
+    """Konversi angka atau string kapasitas menjadi integer non-negatif."""
+    if val is None or isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return max(0, int(val))
+    cleaned = str(val).strip()
+    if not cleaned or cleaned in ("-", "—"):
+        return 0
+    try:
+        return max(0, int(float(cleaned)))
+    except ValueError:
+        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        return int(digits) if digits else 0
+
+
 def _validate_location(val: str) -> str:
     cleaned = val.strip()
     if not cleaned:
         raise ValueError("Lokasi aset wajib diisi")
-    new_locations = {
+    low = cleaned.lower()
+    preserved_locations = {
         "blok 12": "Blok 12",
         "blok 13": "Blok 13",
         "blok 14": "Blok 14",
         "ruko konter": "Ruko Konter",
+        "head office": "Head Office",
+        "gudang": "Gudang",
+        "head office (blok 14)": "Blok 14",
     }
-    if cleaned.lower() in new_locations:
-        return new_locations[cleaned.lower()]
+    if low in preserved_locations:
+        return preserved_locations[low]
     for loc in LOCATIONS:
-        if loc.lower() == cleaned.lower():
+        if loc.lower() == low:
             return loc
-    if cleaned.lower() in LOCATION_ALIASES:
-        return LOCATION_ALIASES[cleaned.lower()]
+    if low in LOCATION_ALIASES:
+        return LOCATION_ALIASES[low]
     raise ValueError(f"Lokasi '{cleaned}' tidak terdaftar di data master")
 
 
-def _validate_status(val: str) -> str:
+def _validate_status(val: str, kategori: str | None = None) -> str:
     cleaned = val.strip()
-    if cleaned.lower() in ("tidak digunakan", "backup", "cadangan"):
+    low = cleaned.lower()
+    if (kategori or "").strip().lower() == "cctv":
+        cctv_statuses = {
+            "aktif": "Aktif",
+            "digunakan": "Aktif",
+            "perbaikan": "Perbaikan",
+            "dalam perbaikan": "Perbaikan",
+            "rusak": "Rusak",
+        }
+        if low in cctv_statuses:
+            return cctv_statuses[low]
+        raise ValueError(f"Status CCTV '{cleaned}' tidak valid")
+    if low in ("tidak digunakan", "backup", "cadangan"):
         return "Cadangan"
-    if cleaned.lower() in ("aktif", "digunakan"):
+    if low in ("aktif", "digunakan"):
         return "Digunakan"
-    if cleaned.lower() in ("perbaikan", "dalam perbaikan"):
+    if low in ("perbaikan", "dalam perbaikan"):
         return "Dalam Perbaikan"
     for st in ASSET_STATUSES:
-        if st.lower() == cleaned.lower():
+        if st.lower() == low:
             return normalize_asset_status(st)
     raise ValueError(f"Status aset '{cleaned}' tidak valid")
 
@@ -234,6 +266,11 @@ class AssetCreate(BaseModel):
             return None
         return v
 
+    @field_validator("watt", "kapasitas_va", "kapasitas_watt", "jumlah_baterai", mode="before")
+    @classmethod
+    def _coerce_nonneg_int(cls, v: Any) -> int:
+        return _parse_nonneg_int(v)
+
     @field_validator("nama_aset")
     @classmethod
     def _check_nama(cls, v: str) -> str:
@@ -254,8 +291,8 @@ class AssetCreate(BaseModel):
 
     @field_validator("status")
     @classmethod
-    def _check_status(cls, v: str) -> str:
-        return _validate_status(v)
+    def _check_status(cls, v: str, info: ValidationInfo) -> str:
+        return _validate_status(v, kategori=info.data.get("kategori"))
 
     @field_validator("serial_number", mode="before")
     @classmethod
@@ -308,9 +345,27 @@ class AssetCreate(BaseModel):
             if not self.port_display and attrs.get("konektivitas"):
                 kon = attrs["konektivitas"]
                 if isinstance(kon, list):
-                    self.port_display = ", ".join(str(x) for x in kon)
+                    self.port_display = ", ".join(str(x).strip() for x in kon if str(x).strip())
                 else:
-                    self.port_display = str(kon)
+                    self.port_display = str(kon).strip()
+            if not self.kapasitas_watt and attrs.get("kapasitas_watt") not in (None, ""):
+                self.kapasitas_watt = _parse_nonneg_int(attrs.get("kapasitas_watt"))
+            if not self.kapasitas_va and attrs.get("kapasitas_va") not in (None, ""):
+                self.kapasitas_va = _parse_nonneg_int(attrs.get("kapasitas_va"))
+            if not self.baterai and attrs.get("jenis_aki"):
+                self.baterai = str(attrs["jenis_aki"]).strip()
+            if not self.beban_perangkat and (
+                attrs.get("id_pc_terhubung") or attrs.get("beban_perangkat")
+            ):
+                self.beban_perangkat = str(
+                    attrs.get("id_pc_terhubung") or attrs.get("beban_perangkat")
+                ).strip()
+            if not self.detail_lokasi and attrs.get("ruangan"):
+                self.detail_lokasi = str(attrs["ruangan"]).strip()
+            if not self.ip_address and attrs.get("ip_ssid"):
+                self.ip_address = str(attrs["ip_ssid"]).strip()
+            if not self.peran and attrs.get("jenis"):
+                self.peran = str(attrs["jenis"]).strip()
         return self
 
 
@@ -381,6 +436,13 @@ class AssetUpdate(BaseModel):
             return None
         return v
 
+    @field_validator("watt", "kapasitas_va", "kapasitas_watt", "jumlah_baterai", mode="before")
+    @classmethod
+    def _coerce_optional_nonneg_int(cls, v: Any) -> int | None:
+        if v is None:
+            return None
+        return _parse_nonneg_int(v)
+
     @field_validator("kategori")
     @classmethod
     def _check_kategori(cls, v: str | None) -> str | None:
@@ -393,8 +455,8 @@ class AssetUpdate(BaseModel):
 
     @field_validator("status")
     @classmethod
-    def _check_status(cls, v: str | None) -> str | None:
-        return _validate_status(v) if v is not None else None
+    def _check_status(cls, v: str | None, info: ValidationInfo) -> str | None:
+        return _validate_status(v, kategori=info.data.get("kategori")) if v is not None else None
 
 
 class AssetPublic(BaseModel):
@@ -487,7 +549,7 @@ class AssetPublic(BaseModel):
         relations_info: dict[str, Any] | None = None,
     ) -> "AssetPublic":
         rel = relations_info or {}
-        extra: dict[str, Any] = {**(asset.extra_specs or {}), **(asset.specs or {})}
+        extra: dict[str, Any] = {**(asset.specs or {}), **(asset.extra_specs or {})}
         tgl_perolehan = asset.tanggal_perolehan or asset.tanggal_masuk
         tgl = (
             tgl_perolehan.isoformat()
@@ -532,9 +594,14 @@ class AssetPublic(BaseModel):
         ukuran_disp = f'{ukuran_clean}"' if ukuran_clean else "—"
         res_val = asset.resolusi or str(extra.get("resolusi_layar") or "—")
 
-        raw_kon = extra.get("konektivitas")
-        if isinstance(raw_kon, list):
-            konektivitas_list = [str(x).strip() for x in raw_kon if str(x).strip()]
+        if "konektivitas" in extra:
+            raw_kon = extra.get("konektivitas")
+            if isinstance(raw_kon, list):
+                konektivitas_list = [str(x).strip() for x in raw_kon if str(x).strip()]
+            elif raw_kon:
+                konektivitas_list = [p.strip() for p in str(raw_kon).split(",") if p.strip()]
+            else:
+                konektivitas_list = []
         elif asset.port_display:
             konektivitas_list = [p.strip() for p in asset.port_display.split(",") if p.strip()]
         else:
@@ -542,6 +609,12 @@ class AssetPublic(BaseModel):
 
         terkait_chips: list[str] = list(rel.get("terkait_chips") or [])
         related_counts: dict[str, int] = dict(rel.get("related_counts") or {})
+
+        kapasitas_watt_val = (
+            asset.kapasitas_watt
+            if ("kapasitas_watt" in extra or asset.kapasitas_watt > 0)
+            else asset.kapasitas_va
+        )
 
         attrs_out: dict[str, Any] = {
             **extra,
@@ -561,10 +634,39 @@ class AssetPublic(BaseModel):
             "ukuran_layar": ukuran_clean,
             "resolusi_layar": res_val if res_val != "—" else "",
             "konektivitas": konektivitas_list,
+            "kapasitas_watt": kapasitas_watt_val if kapasitas_watt_val > 0 else "",
         }
 
-        norm_status = normalize_asset_status(asset.status)
-        norm_kondisi = normalize_asset_condition(asset.kondisi)
+        if asset.kategori.strip().lower() == "cctv":
+            cctv_status_map = {
+                "aktif": "Aktif",
+                "digunakan": "Aktif",
+                "perbaikan": "Perbaikan",
+                "dalam perbaikan": "Perbaikan",
+                "rusak": "Rusak",
+            }
+            norm_status = cctv_status_map.get(
+                (asset.status or "").strip().lower(),
+                asset.status or "Aktif",
+            )
+        else:
+            norm_status = normalize_asset_status(asset.status)
+
+        if asset.kategori.strip().lower() in ("furnitur", "meja", "kursi", "lemari"):
+            furnitur_kondisi_map = {
+                "baik": "Baik",
+                "baru": "Baik",
+                "rusak ringan": "Rusak Ringan",
+                "perlu servis": "Rusak Ringan",
+                "rusak berat": "Rusak Berat",
+                "rusak": "Rusak Berat",
+            }
+            norm_kondisi = furnitur_kondisi_map.get(
+                (asset.kondisi or "").strip().lower(),
+                asset.kondisi or "Baik",
+            )
+        else:
+            norm_kondisi = normalize_asset_condition(asset.kondisi)
 
         merk_ukuran_val = str(
             extra.get("merk_ukuran")
@@ -662,7 +764,7 @@ class AssetPublic(BaseModel):
             port_display=asset.port_display,
             konektivitas=konektivitas_list,
             kapasitas_va=asset.kapasitas_va,
-            kapasitas_watt=asset.kapasitas_watt or asset.kapasitas_va,
+            kapasitas_watt=kapasitas_watt_val,
             baterai=asset.baterai,
             jumlah_baterai=asset.jumlah_baterai,
             beban_perangkat=asset.beban_perangkat,

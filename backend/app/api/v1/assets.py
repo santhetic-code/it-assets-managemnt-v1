@@ -31,6 +31,7 @@ from app.schemas.asset import (
     AssetPublic,
     AssetUpdate,
     _clean_serial_number,
+    _parse_nonneg_int,
     _resolve_category_group,
 )
 from app.schemas.audit import record_audit_log
@@ -62,9 +63,18 @@ SLUG_TO_CATEGORIES: dict[str, tuple[str, ...]] = {
 }
 
 
-def generate_next_asset_id(session: Session, kategori: str) -> str:
+def generate_next_asset_id(
+    session: Session,
+    kategori: str,
+    jenis: str | None = None,
+) -> str:
     """Menghasilkan ID aset otomatis berikutnya dengan transaksi lock (termasuk soft-deleted)."""
-    prefix = get_prefix_for_category(kategori)
+    effective_kategori = (
+        "Server"
+        if kategori.strip().lower() == "komputer" and (jenis or "").strip().lower() == "server"
+        else kategori
+    )
+    prefix = get_prefix_for_category(effective_kategori)
     # Lock baris kategori jika ada untuk mencegah race condition saat 2 user simpan bersamaan
     session.exec(select(Category).where(col(Category.kode) == prefix).with_for_update()).first()
 
@@ -337,11 +347,12 @@ def preview_next_asset_id(
     session: SessionDep,
     _: CurrentUserDep,
     kategori: str = Query(default="PC", min_length=1),
+    jenis: str | None = Query(default=None),
 ) -> dict[str, str]:
     """Mengembalikan pratinjau ID aset otomatis berikutnya untuk kategori tertentu."""
     return {
         "kategori": kategori,
-        "id_aset": generate_next_asset_id(session, kategori),
+        "id_aset": generate_next_asset_id(session, kategori, jenis=jenis),
     }
 
 
@@ -1741,15 +1752,16 @@ def create_assets_bulk(
 
         parsed = AssetCreate.model_validate(item_data)
         _check_duplicate_sn(session, parsed.serial_number)
+        jenis_hint = parsed.peran or str((parsed.attributes or {}).get("jenis") or "")
         if parsed.id_aset and parsed.id_aset.strip() and idx == 0:
             final_id_aset = parsed.id_aset.strip().upper()
             existing_code = session.exec(
                 select(Asset).where(func.lower(Asset.id_aset) == final_id_aset.lower())
             ).first()
             if existing_code is not None:
-                final_id_aset = generate_next_asset_id(session, parsed.kategori)
+                final_id_aset = generate_next_asset_id(session, parsed.kategori, jenis=jenis_hint)
         else:
-            final_id_aset = generate_next_asset_id(session, parsed.kategori)
+            final_id_aset = generate_next_asset_id(session, parsed.kategori, jenis=jenis_hint)
 
         extra_raw = dict(parsed.model_extra or {})
         if parsed.attributes:
@@ -1758,21 +1770,28 @@ def create_assets_bulk(
             extra_raw["kepemilikan"] = parsed.kepemilikan
         if parsed.tanggal_keluar_gudang:
             extra_raw["tanggal_keluar_gudang"] = parsed.tanggal_keluar_gudang
+        if parsed.kapasitas_watt > 0:
+            extra_raw["kapasitas_watt"] = parsed.kapasitas_watt
         clean_extra = {k: v for k, v in extra_raw.items() if k.lower() not in FORBIDDEN_FIELDS}
 
         asset = Asset(
             id_aset=final_id_aset,
+            asset_tag=final_id_aset,
             nama_aset=parsed.nama_aset,
+            nama=parsed.nama_aset,
             kategori=parsed.kategori,
+            peran=parsed.peran,
             merek=parsed.merek.strip(),
             model=parsed.model.strip(),
             serial_number=parsed.serial_number,
             lokasi=parsed.lokasi,
             detail_lokasi=parsed.detail_lokasi.strip(),
             penanggung_jawab=parsed.penanggung_jawab.strip(),
+            pemakai_text=parsed.penanggung_jawab.strip(),
             status=parsed.status,
             kondisi=parsed.kondisi,
             tanggal_masuk=parsed.tanggal_masuk,
+            tanggal_perolehan=parsed.tanggal_perolehan or parsed.tanggal_masuk,
             processor=parsed.processor.strip(),
             motherboard=parsed.motherboard.strip(),
             ram=parsed.ram.strip(),
@@ -1794,6 +1813,7 @@ def create_assets_bulk(
             koneksi=parsed.koneksi.strip(),
             catatan=parsed.catatan.strip(),
             extra_specs=clean_extra,
+            specs=dict(clean_extra),
         )
         session.add(asset)
         session.commit()
@@ -1811,6 +1831,7 @@ def create_asset(
 ) -> AssetPublic:
     """Membuat aset baru dengan ID otomatis dan validasi duplikat SN."""
     _check_duplicate_sn(session, payload.serial_number)
+    jenis_hint = payload.peran or str((payload.attributes or {}).get("jenis") or "")
 
     if payload.id_aset and payload.id_aset.strip():
         final_id_aset = payload.id_aset.strip().upper()
@@ -1823,7 +1844,7 @@ def create_asset(
                 detail=f"ID aset '{final_id_aset}' sudah digunakan",
             )
     else:
-        final_id_aset = generate_next_asset_id(session, payload.kategori)
+        final_id_aset = generate_next_asset_id(session, payload.kategori, jenis=jenis_hint)
 
     extra_raw = dict(payload.model_extra or {})
     if payload.attributes:
@@ -1832,21 +1853,28 @@ def create_asset(
         extra_raw["kepemilikan"] = payload.kepemilikan
     if payload.tanggal_keluar_gudang:
         extra_raw["tanggal_keluar_gudang"] = payload.tanggal_keluar_gudang
+    if payload.kapasitas_watt > 0:
+        extra_raw["kapasitas_watt"] = payload.kapasitas_watt
     clean_extra = {k: v for k, v in extra_raw.items() if k.lower() not in FORBIDDEN_FIELDS}
 
     asset = Asset(
         id_aset=final_id_aset,
+        asset_tag=final_id_aset,
         nama_aset=payload.nama_aset,
+        nama=payload.nama_aset,
         kategori=payload.kategori,
+        peran=payload.peran,
         merek=payload.merek.strip(),
         model=payload.model.strip(),
         serial_number=payload.serial_number,
         lokasi=payload.lokasi,
         detail_lokasi=payload.detail_lokasi.strip(),
         penanggung_jawab=payload.penanggung_jawab.strip(),
+        pemakai_text=payload.penanggung_jawab.strip(),
         status=payload.status,
         kondisi=payload.kondisi,
         tanggal_masuk=payload.tanggal_masuk,
+        tanggal_perolehan=payload.tanggal_perolehan or payload.tanggal_masuk,
         processor=payload.processor.strip(),
         motherboard=payload.motherboard.strip(),
         ram=payload.ram.strip(),
@@ -1868,11 +1896,51 @@ def create_asset(
         koneksi=payload.koneksi.strip(),
         catatan=payload.catatan.strip(),
         extra_specs=clean_extra,
+        specs=dict(clean_extra),
     )
     session.add(asset)
     session.commit()
     session.refresh(asset)
     return AssetPublic.from_asset(asset)
+
+
+_ATTR_TO_STR_COLUMN: dict[str, str] = {
+    "cpu": "processor",
+    "mainboard": "motherboard",
+    "ram": "ram",
+    "hdd_ssd": "storage",
+    "vga": "gpu",
+    "os": "os",
+    "operasi_system": "os",
+    "merk": "merek",
+    "tipe_model": "model",
+    "ukuran_layar": "ukuran_layar",
+    "resolusi_layar": "resolusi",
+    "jenis_aki": "baterai",
+    "id_pc_terhubung": "beban_perangkat",
+    "beban_perangkat": "beban_perangkat",
+    "ruangan": "detail_lokasi",
+    "ip_ssid": "ip_address",
+    "jenis": "peran",
+}
+
+_COLUMN_TO_ATTR_KEYS: dict[str, tuple[str, ...]] = {
+    "processor": ("cpu",),
+    "motherboard": ("mainboard",),
+    "ram": ("ram",),
+    "storage": ("hdd_ssd", "storage"),
+    "gpu": ("vga",),
+    "os": ("os", "operasi_system"),
+    "merek": ("merk",),
+    "model": ("tipe_model",),
+    "ukuran_layar": ("ukuran_layar",),
+    "resolusi": ("resolusi_layar",),
+    "baterai": ("jenis_aki",),
+    "beban_perangkat": ("beban_perangkat", "id_pc_terhubung"),
+    "detail_lokasi": ("ruangan",),
+    "ip_address": ("ip_ssid",),
+    "peran": ("jenis",),
+}
 
 
 def _apply_asset_update(
@@ -1922,15 +1990,134 @@ def _apply_asset_update(
         update_data["serial_number"] = cleaned_sn
 
     extra_specs = dict(asset.extra_specs or {})
+    specs = dict(asset.specs or {})
+
     if "attributes" in update_data and isinstance(update_data["attributes"], dict):
-        for k, v in update_data.pop("attributes").items():
-            if k.lower() not in FORBIDDEN_FIELDS:
+        attrs_payload = update_data.pop("attributes")
+        for k, v in attrs_payload.items():
+            if k.lower() in FORBIDDEN_FIELDS:
+                continue
+            if k in _ATTR_TO_STR_COLUMN:
+                col_name = _ATTR_TO_STR_COLUMN[k]
+                str_val = "" if v is None else str(v).strip()
+                extra_specs[k] = str_val
+                specs[k] = str_val
+                if k in ("os", "operasi_system"):
+                    extra_specs["os"] = str_val
+                    extra_specs["operasi_system"] = str_val
+                    specs["os"] = str_val
+                    specs["operasi_system"] = str_val
+                elif k == "hdd_ssd":
+                    specs["storage"] = str_val
+                elif k == "id_pc_terhubung":
+                    extra_specs["beban_perangkat"] = str_val
+                    specs["beban_perangkat"] = str_val
+                if col_name not in update_data:
+                    update_data[col_name] = str_val
+            elif k == "konektivitas":
+                if isinstance(v, list):
+                    kon_list = [str(x).strip() for x in v if str(x).strip()]
+                elif v is None or not str(v).strip():
+                    kon_list = []
+                else:
+                    kon_list = [p.strip() for p in str(v).split(",") if p.strip()]
+                extra_specs["konektivitas"] = kon_list
+                specs["konektivitas"] = kon_list
+                if "port_display" not in update_data:
+                    update_data["port_display"] = ", ".join(kon_list)
+            elif k in ("kapasitas_watt", "kapasitas_va"):
+                int_val = _parse_nonneg_int(v)
+                stored_attr = int_val if int_val > 0 else ""
+                extra_specs[k] = stored_attr
+                specs[k] = stored_attr
+                if k not in update_data:
+                    update_data[k] = int_val
+            else:
                 extra_specs[k] = v
+                specs[k] = v
+
+    for col_name, attr_keys in _COLUMN_TO_ATTR_KEYS.items():
+        if col_name in update_data:
+            raw_v = update_data[col_name]
+            str_val = "" if raw_v is None else str(raw_v).strip()
+            update_data[col_name] = str_val
+            for ak in attr_keys:
+                extra_specs[ak] = str_val
+                specs[ak] = str_val
+
+    if "port_display" in update_data:
+        pd_str = (
+            ""
+            if update_data["port_display"] is None
+            else str(update_data["port_display"]).strip()
+        )
+        update_data["port_display"] = pd_str
+        kon_list = [p.strip() for p in pd_str.split(",") if p.strip()] if pd_str else []
+        extra_specs["konektivitas"] = kon_list
+        specs["konektivitas"] = kon_list
+
+    if "kapasitas_watt" in update_data:
+        kw_val = _parse_nonneg_int(update_data["kapasitas_watt"])
+        update_data["kapasitas_watt"] = kw_val
+        extra_specs["kapasitas_watt"] = kw_val if kw_val > 0 else ""
+        specs["kapasitas_watt"] = kw_val if kw_val > 0 else ""
+
+    if "kapasitas_va" in update_data:
+        kva_val = _parse_nonneg_int(update_data["kapasitas_va"])
+        update_data["kapasitas_va"] = kva_val
+        extra_specs["kapasitas_va"] = kva_val if kva_val > 0 else ""
+        specs["kapasitas_va"] = kva_val if kva_val > 0 else ""
+
     if "kepemilikan" in update_data and update_data["kepemilikan"] is not None:
-        extra_specs["kepemilikan"] = update_data.pop("kepemilikan")
+        kep_val = str(update_data.pop("kepemilikan")).strip()
+        extra_specs["kepemilikan"] = kep_val
+        specs["kepemilikan"] = kep_val
+
     if "tanggal_keluar_gudang" in update_data and update_data["tanggal_keluar_gudang"] is not None:
-        extra_specs["tanggal_keluar_gudang"] = update_data.pop("tanggal_keluar_gudang")
+        tgl_keluar_val = str(update_data.pop("tanggal_keluar_gudang")).strip()
+        extra_specs["tanggal_keluar_gudang"] = tgl_keluar_val
+        specs["tanggal_keluar_gudang"] = tgl_keluar_val
+
+    if "tanggal_masuk" in update_data:
+        tgl_masuk_val = update_data["tanggal_masuk"]
+        tgl_iso = tgl_masuk_val.isoformat() if isinstance(tgl_masuk_val, date) else ""
+        extra_specs["tanggal_masuk_gudang"] = tgl_iso
+        specs["tanggal_masuk_gudang"] = tgl_iso
+        if "tanggal_perolehan" not in update_data:
+            update_data["tanggal_perolehan"] = tgl_masuk_val
+
+    if "penanggung_jawab" in update_data:
+        pj_val = (
+            ""
+            if update_data["penanggung_jawab"] is None
+            else str(update_data["penanggung_jawab"]).strip()
+        )
+        update_data["penanggung_jawab"] = pj_val
+        update_data["pemakai_text"] = pj_val
+        extra_specs["digunakan_oleh"] = pj_val
+        specs["digunakan_oleh"] = pj_val
+
+    if "nama_aset" in update_data and update_data["nama_aset"] is not None:
+        nama_val = str(update_data["nama_aset"]).strip()
+        update_data["nama_aset"] = nama_val
+        update_data["nama"] = nama_val
+
+    target_kat = str(update_data.get("kategori") or asset.kategori).strip().lower()
+    if target_kat == "cctv" and "status" in update_data and update_data["status"] is not None:
+        cctv_st_map = {
+            "aktif": "Aktif",
+            "digunakan": "Aktif",
+            "perbaikan": "Perbaikan",
+            "dalam perbaikan": "Perbaikan",
+            "rusak": "Rusak",
+        }
+        update_data["status"] = cctv_st_map.get(
+            str(update_data["status"]).strip().lower(),
+            str(update_data["status"]).strip(),
+        )
+
     asset.extra_specs = extra_specs
+    asset.specs = specs
 
     for field_name, val in update_data.items():
         if field_name.lower() in FORBIDDEN_FIELDS:
