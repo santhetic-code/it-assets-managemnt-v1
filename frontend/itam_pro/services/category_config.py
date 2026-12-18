@@ -45,18 +45,19 @@ CATEGORY_PREFIX_MAP: dict[str, str] = {
     "Komputer": "PC",
     "PC": "PC",
     "Server": "SRV",
-    "Laptop": "LPT",
+    "Laptop": "LTP",
     "Monitor": "MON",
     "Keyboard & Mouse": "KBM",
-    "Keyboard": "KBD",
-    "Mouse": "MSE",
+    "Keyboard": "KBM",
+    "Mouse": "KBM",
     "SSD & HDD": "SSD",
     "SSD": "SSD",
-    "HDD": "HDD",
+    "HDD": "SSD",
+    "SSD/HDD": "SSD",
     "RAM": "RAM",
     "UPS": "UPS",
     "AC": "AC",
-    "CCTV": "CTV",
+    "CCTV": "CCTV",
     "Kendaraan": "KND",
     "Mobil": "KND",
     "Motor": "KND",
@@ -65,7 +66,11 @@ CATEGORY_PREFIX_MAP: dict[str, str] = {
     "Kursi": "FUR",
     "Lemari": "FUR",
     "Jaringan": "NET",
-    "Router": "RTR",
+    "Router": "NET",
+    "Switch": "NET",
+    "Router/Switch": "NET",
+    "Access Point": "NET",
+    "Aset lain": "AST",
     "Lainnya": "AST",
 }
 
@@ -428,7 +433,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
     },
     "laptop": {
         "slug": "laptop",
-        "code": "LPT",
+        "code": "LTP",
         "name": "Laptop",
         "subtitle": "Inventaris unit Laptop operasional.",
         "add_button_label": "+ Tambah Laptop",
@@ -556,7 +561,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
     },
     "cctv": {
         "slug": "cctv",
-        "code": "CTV",
+        "code": "CCTV",
         "name": "CCTV",
         "subtitle": "Inventaris titik kamera pengawas CCTV.",
         "add_button_label": "+ Tambah CCTV",
@@ -765,9 +770,18 @@ _SUBTAB_COLUMNS: dict[tuple[str, str], list[str]] = {
 }
 
 
-def get_prefix_for_category(kategori: str) -> str:
-    """Kembalikan kode prefix 3 huruf untuk kategori tertentu."""
-    return CATEGORY_PREFIX_MAP.get(kategori, "AST")
+def get_prefix_for_category(kategori: str, jenis: str = "") -> str:
+    """Kembalikan kode prefix resmi untuk kategori aset sesuai Keputusan 1."""
+    clean_kat = (kategori or "").strip()
+    clean_jenis = (jenis or "").strip().lower()
+    if clean_kat.lower() in ("komputer", "pc") and clean_jenis == "server":
+        return "SRV"
+    if clean_kat in CATEGORY_PREFIX_MAP:
+        return CATEGORY_PREFIX_MAP[clean_kat]
+    for key, prefix in CATEGORY_PREFIX_MAP.items():
+        if key.lower() == clean_kat.lower():
+            return prefix
+    return "AST"
 
 
 def get_config_by_slug(slug: str) -> CategoryConfig | None:

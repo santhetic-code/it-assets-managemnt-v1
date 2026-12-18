@@ -52,7 +52,7 @@ def has_kendala(entry_or_ket: Any, fungsi: str = "") -> bool:
         fn_raw = str(fungsi or entry_or_ket.get("fungsi") or "").strip()
     else:
         ket_raw = str(entry_or_ket or "").strip()
-        fn_raw = str(fungsi or "").strip()
+        fn_raw = (fungsi or "").strip()
     if not ket_raw or ket_raw in ("—", "-"):
         return False
     if fn_raw and ket_raw.lower() == fn_raw.lower():
@@ -741,7 +741,15 @@ def update_mock_ip_entry(entry_id: str, payload: dict[str, Any]) -> dict[str, An
                     payload.get("kategori") or item.get("kategori") or "IP Operasional"
                 ).strip(),
                 "jenis": jenis,
-                "asset_id": (str(payload.get("asset_id", "")).strip() if jenis == "Fisik" else ""),
+                "asset_id": (
+                    str(payload.get("asset_id", "")).strip()
+                    if (
+                        jenis == "Fisik"
+                        and "asset_id" in payload
+                        and payload.get("asset_id") is not None
+                    )
+                    else (str(item.get("asset_id", "")).strip() if jenis == "Fisik" else "")
+                ),
                 "host_asset_id": (
                     str(payload.get("host_asset_id", "")).strip() if jenis == "VM" else ""
                 ),

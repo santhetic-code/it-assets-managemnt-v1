@@ -571,6 +571,7 @@ def _load_real_77_assets_from_csv() -> list[dict[str, Any]]:
                     "purchase_item_id": 1 if len(loaded) % 2 == 0 else None,
                     "terkait_chips": ["Server 1"] if is_used and id_srv else [],
                     "attributes": {
+                        "merk": merk,
                         "kapasitas_va": va_raw,
                         "kapasitas_watt": "",
                         "jenis_aki": aki.title(),
@@ -720,23 +721,39 @@ MOCK_ASSETS.extend(_ARTBOARD_12_COMPONENTS)
 _PREFIX_COUNTERS: dict[str, int] = {
     "PC": 33,
     "SRV": 16,
+    "LTP": 0,
     "MON": 4,
+    "KBM": 0,
+    "SSD": 12,
+    "RAM": 21,
     "UPS": 24,
-    "RTR": 1,
-    "SSD": 1,
-    "KBD": 0,
-    "MSE": 0,
-    "RAM": 0,
-    "LPT": 0,
-    "HDD": 0,
-    "CMP": 0,
+    "AC": 0,
+    "CCTV": 0,
+    "KND": 0,
+    "FUR": 0,
+    "NET": 0,
     "AST": 0,
 }
 
 
-def peek_next_asset_id(kategori: str) -> str:
-    """Lihat kandidat ID Aset berikutnya untuk ditampilkan pada preview form."""
-    prefix = get_prefix_for_category(kategori)
+def _extract_ups_merk_from_name(nama_aset: str) -> str:
+    """Ekstrak merk UPS dari nama aset lama jika atribut merk kosong."""
+    text = (nama_aset or "").strip()
+    if not text or text in ("-", "—"):
+        return ""
+    tokens = text.split()
+    if tokens and tokens[0].upper() == "UPS":
+        tokens = tokens[1:]
+    for tok in tokens:
+        clean_tok = tok.strip("(),-")
+        if clean_tok and not any(ch.isdigit() for ch in clean_tok):
+            return clean_tok
+    return ""
+
+
+def peek_next_asset_id(kategori: str, jenis: str = "") -> str:
+    """Lihat kandidat ID Aset berikutnya (3 digit) untuk ditampilkan pada preview form."""
+    prefix = get_prefix_for_category(kategori, jenis=jenis)
     current = _PREFIX_COUNTERS.get(prefix, 0)
     for item in MOCK_ASSETS:
         code = str(item.get("id_aset", ""))
@@ -745,13 +762,13 @@ def peek_next_asset_id(kategori: str) -> str:
             if num_part.isdigit():
                 current = max(current, int(num_part))
     _PREFIX_COUNTERS[prefix] = current
-    return f"{prefix}-{current + 1:04d}"
+    return f"{prefix}-{current + 1:03d}"
 
 
-def allocate_next_asset_id(kategori: str) -> str:
+def allocate_next_asset_id(kategori: str, jenis: str = "") -> str:
     """Alokasikan ID Aset baru secara permanen (tidak akan dipakai ulang)."""
-    next_id = peek_next_asset_id(kategori)
-    prefix = get_prefix_for_category(kategori)
+    next_id = peek_next_asset_id(kategori, jenis=jenis)
+    prefix = get_prefix_for_category(kategori, jenis=jenis)
     _PREFIX_COUNTERS[prefix] = _PREFIX_COUNTERS.get(prefix, 0) + 1
     return next_id
 
@@ -779,6 +796,9 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     row["sn_pid"] = row.get("sn_pid") or "—"
     row["digunakan_oleh"] = row.get("digunakan_oleh") or "—"
     row["catatan"] = row.get("catatan") or "—"
+    if kat == "UPS":
+        raw_merk = str(attrs.get("merk") or "").strip()
+        row["merk"] = raw_merk or _extract_ups_merk_from_name(str(row.get("nama_aset") or "")) or "—"
     row["merk_ukuran"] = (
         attrs.get("merk_ukuran")
         or row.get("nama_aset")
@@ -788,9 +808,14 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
         attrs.get("tipe_memori") or attrs.get("tipe") or "—"
     )
     row["jenis_aki"] = attrs.get("jenis_aki") or "Satu Aki"
-    row["kapasitas_watt"] = (
-        attrs.get("kapasitas_watt") or attrs.get("kapasitas_va") or "—"
-    )
+    raw_watt = attrs.get("kapasitas_watt")
+    raw_va = attrs.get("kapasitas_va")
+    if raw_watt is not None and str(raw_watt).strip() not in ("", "—", "-"):
+        row["kapasitas_watt"] = raw_watt
+    elif raw_va is not None and str(raw_va).strip() not in ("", "—", "-"):
+        row["kapasitas_watt"] = raw_va
+    else:
+        row["kapasitas_watt"] = "—"
     row["id_pc_terhubung"] = (
         attrs.get("id_pc_terhubung")
         or attrs.get("beban_perangkat")
@@ -1060,9 +1085,11 @@ def create_mock_assets(
     created: list[dict[str, Any]] = []
     kategori = str(payload.get("kategori", "Lainnya"))
     attrs = deepcopy(payload.get("attributes") or {})
+    jenis_hint = str(attrs.get("jenis") or "")
 
     if kategori == "Server":
         attrs["jenis"] = "Server"
+        jenis_hint = "Server"
 
     nama_aset = str(payload.get("nama_aset", "")).strip()
     if kategori == "Monitor" and not nama_aset:
@@ -1072,7 +1099,7 @@ def create_mock_assets(
         nama_aset = f"{merk} {tipe} {ukuran}".strip()
 
     for _ in range(max(1, count)):
-        new_id = allocate_next_asset_id(kategori)
+        new_id = allocate_next_asset_id(kategori, jenis=jenis_hint)
         record: dict[str, Any] = {
             "id_aset": new_id,
             "nama_aset": nama_aset,
@@ -1080,10 +1107,10 @@ def create_mock_assets(
             "sn_pid": str(payload.get("sn_pid", "")).strip(),
             "tanggal_masuk_gudang": str(payload.get("tanggal_masuk_gudang", "")).strip(),
             "tanggal_keluar_gudang": str(payload.get("tanggal_keluar_gudang", "")).strip(),
-            "kepemilikan": str(payload.get("kepemilikan", "XML")).strip(),
-            "lokasi": str(payload.get("lokasi", "Kantor Blok 14")).strip(),
-            "kondisi": str(payload.get("kondisi", "Baru")).strip(),
-            "status": str(payload.get("status", "Digunakan")).strip(),
+            "kepemilikan": str(payload.get("kepemilikan", "")).strip(),
+            "lokasi": str(payload.get("lokasi", "")).strip(),
+            "kondisi": str(payload.get("kondisi", "")).strip(),
+            "status": str(payload.get("status", "")).strip(),
             "digunakan_oleh": str(payload.get("digunakan_oleh", "")).strip(),
             "catatan": str(payload.get("catatan", "")).strip(),
             "parent_asset_id": payload.get("parent_asset_id"),
@@ -1098,43 +1125,75 @@ def update_mock_asset(
     asset_id: str,
     payload: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Perbarui satu record aset dan `attributes`-nya berdasarkan `id_aset`."""
+    """Perbarui satu record aset dan `attributes`-nya tanpa mengubah field lain diam-diam."""
     for idx, item in enumerate(MOCK_ASSETS):
         if item["id_aset"] == asset_id:
-            kategori = str(payload.get("kategori", item["kategori"]))
-            attrs = deepcopy(payload.get("attributes") or item.get("attributes") or {})
-            if kategori == "Server":
-                attrs["jenis"] = "Server"
+            kategori = (
+                str(payload["kategori"])
+                if "kategori" in payload and payload["kategori"] is not None
+                else str(item["kategori"])
+            )
+            if "attributes" in payload and isinstance(payload["attributes"], dict):
+                attrs = deepcopy(payload["attributes"])
+            else:
+                attrs = deepcopy(item.get("attributes") or {})
 
-            nama_aset = str(payload.get("nama_aset", item["nama_aset"])).strip()
-            if kategori == "Monitor":
-                merk = str(attrs.get("merk", "")).strip()
-                tipe = str(attrs.get("tipe_model", "")).strip()
-                ukuran = format_ukuran_layar(attrs.get("ukuran_layar", ""))
-                if merk and tipe:
-                    nama_aset = f"{merk} {tipe} {ukuran}".strip()
+            raw_nama = payload.get("nama_aset")
+            nama_aset = (
+                str(raw_nama).strip()
+                if raw_nama is not None and str(raw_nama).strip() != ""
+                else str(item.get("nama_aset", "")).strip()
+            )
 
             updated: dict[str, Any] = {
                 **item,
                 "nama_aset": nama_aset,
                 "kategori": kategori,
-                "sn_pid": str(payload.get("sn_pid", item.get("sn_pid", ""))).strip(),
-                "tanggal_masuk_gudang": str(
-                    payload.get("tanggal_masuk_gudang", item.get("tanggal_masuk_gudang", ""))
-                ).strip(),
-                "tanggal_keluar_gudang": str(
-                    payload.get("tanggal_keluar_gudang", item.get("tanggal_keluar_gudang", ""))
-                ).strip(),
-                "kepemilikan": str(
-                    payload.get("kepemilikan", item.get("kepemilikan", "XML"))
-                ).strip(),
-                "lokasi": str(payload.get("lokasi", item.get("lokasi", ""))).strip(),
-                "kondisi": str(payload.get("kondisi", item.get("kondisi", "Baru"))).strip(),
-                "status": str(payload.get("status", item.get("status", "Digunakan"))).strip(),
-                "digunakan_oleh": str(
-                    payload.get("digunakan_oleh", item.get("digunakan_oleh", ""))
-                ).strip(),
-                "catatan": str(payload.get("catatan", item.get("catatan", ""))).strip(),
+                "sn_pid": (
+                    str(payload["sn_pid"]).strip()
+                    if "sn_pid" in payload
+                    else str(item.get("sn_pid", ""))
+                ),
+                "tanggal_masuk_gudang": (
+                    str(payload["tanggal_masuk_gudang"]).strip()
+                    if "tanggal_masuk_gudang" in payload
+                    else str(item.get("tanggal_masuk_gudang", ""))
+                ),
+                "tanggal_keluar_gudang": (
+                    str(payload["tanggal_keluar_gudang"]).strip()
+                    if "tanggal_keluar_gudang" in payload
+                    else str(item.get("tanggal_keluar_gudang", ""))
+                ),
+                "kepemilikan": (
+                    str(payload["kepemilikan"]).strip()
+                    if "kepemilikan" in payload
+                    else str(item.get("kepemilikan", ""))
+                ),
+                "lokasi": (
+                    str(payload["lokasi"]).strip()
+                    if "lokasi" in payload
+                    else str(item.get("lokasi", ""))
+                ),
+                "kondisi": (
+                    str(payload["kondisi"]).strip()
+                    if "kondisi" in payload
+                    else str(item.get("kondisi", ""))
+                ),
+                "status": (
+                    str(payload["status"]).strip()
+                    if "status" in payload
+                    else str(item.get("status", ""))
+                ),
+                "digunakan_oleh": (
+                    str(payload["digunakan_oleh"]).strip()
+                    if "digunakan_oleh" in payload
+                    else str(item.get("digunakan_oleh", ""))
+                ),
+                "catatan": (
+                    str(payload["catatan"]).strip()
+                    if "catatan" in payload
+                    else str(item.get("catatan", ""))
+                ),
                 "attributes": attrs,
             }
             MOCK_ASSETS[idx] = updated
