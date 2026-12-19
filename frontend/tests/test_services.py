@@ -3,18 +3,23 @@ Unit Tests (pytest) untuk logika bisnis murni di lapisan services/ ITAM Pro (Tah
 Jalankan dari direktori frontend/: `pytest`
 """
 
+from copy import deepcopy
+
 from itam_pro.services.mock.ip_mock import (
+    MOCK_IP_ENTRIES,
     find_ip_duplicate_owner,
     get_conflict_ip_map,
     ipv4_sort_tuple,
     is_valid_ipv4,
     query_mock_ip_entries,
+    update_mock_ip_entry,
 )
 from itam_pro.services.mock.seed import (
     SEED_IDS,
     allocate_next_asset_id,
     create_mock_assets,
     delete_mock_asset,
+    peek_next_asset_id,
 )
 from itam_pro.services.validators import validate_asset_business_rules
 
@@ -135,3 +140,54 @@ def test_tanggal_keluar_must_be_on_or_after_tanggal_masuk() -> None:
         }
     )
     assert ok is None
+
+
+def test_mock_id_format_three_digits_and_prefixes() -> None:
+    """7. Uji format ID otomatis 3 digit dan awalan sesuai Keputusan 1."""
+    cases = [
+        ("Komputer", "Operasional", "PC"),
+        ("Komputer", "Backup", "PC"),
+        ("Komputer", "Server", "SRV"),
+        ("Laptop", "", "LTP"),
+        ("Monitor", "", "MON"),
+        ("Keyboard & Mouse", "", "KBM"),
+        ("SSD & HDD", "", "SSD"),
+        ("RAM", "", "RAM"),
+        ("UPS", "", "UPS"),
+        ("AC", "", "AC"),
+        ("CCTV", "", "CCTV"),
+        ("Kendaraan", "", "KND"),
+        ("Furnitur", "", "FUR"),
+        ("Jaringan", "", "NET"),
+        ("Lainnya", "", "AST"),
+    ]
+    for kat, jenis, expected_prefix in cases:
+        code = peek_next_asset_id(kat, jenis=jenis)
+        prefix, num_part = code.split("-", 1)
+        assert prefix == expected_prefix
+        assert len(num_part) == 3 and num_part.isdigit()
+
+
+def test_update_mock_ip_entry_preserves_asset_id() -> None:
+    """8. Uji update_mock_ip_entry mempertahankan asset_id bila payload tidak menyertakannya."""
+    original = deepcopy(MOCK_IP_ENTRIES)
+    try:
+        before = next(e for e in MOCK_IP_ENTRIES if e["id"] == "IP-0002")
+        assert before["asset_id"] == SEED_IDS["SRV_PROXMOX_01"]
+
+        updated = update_mock_ip_entry(
+            "IP-0002",
+            {
+                "ip_address": before["ip_address"],
+                "pengguna": "SRV-PROXMOX-01",
+                "jenis": "Fisik",
+                "fungsi": "Hypervisor Updated",
+                "os": before["os"],
+                "status": "Aktif",
+                "keterangan": "",
+            },
+        )
+        assert updated is not None
+        assert updated["asset_id"] == SEED_IDS["SRV_PROXMOX_01"]
+    finally:
+        MOCK_IP_ENTRIES[:] = original

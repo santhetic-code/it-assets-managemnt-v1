@@ -15,8 +15,52 @@ def confirm_delete_dialog(
     description: Any,
     on_cancel: Any,
     on_confirm: Any,
+    error_message: Any = "",
+    is_loading: Any = False,
 ) -> rx.Component:
     """Dialog modal konfirmasi sebelum menghapus data."""
+    error_box = rx.hstack(
+        rx.icon(tag="circle-alert", size=16, color=Color.DANGER_FG),
+        rx.text(
+            error_message,
+            font_size=FontSize.SM,
+            font_weight=FontWeight.SEMIBOLD,
+            color=Color.DANGER_FG,
+        ),
+        spacing="2",
+        align="center",
+        width="100%",
+        padding="10px 12px",
+        style=rx.Style(
+            {
+                "background_color": Color.DANGER_BG,
+                "border_radius": Radius.CONTROL,
+            }
+        ),
+    )
+    if isinstance(error_message, rx.Var):
+        error_section: rx.Component = rx.cond(error_message != "", error_box, rx.fragment())
+    elif error_message:
+        error_section = error_box
+    else:
+        error_section = rx.fragment()
+
+    confirm_label: Any = (
+        rx.cond(is_loading, "Menghapus...", "Ya, Hapus")
+        if isinstance(is_loading, rx.Var)
+        else ("Menghapus..." if is_loading else "Ya, Hapus")
+    )
+    btn_cursor: Any = (
+        rx.cond(is_loading, "not-allowed", "pointer")
+        if isinstance(is_loading, rx.Var)
+        else ("not-allowed" if is_loading else "pointer")
+    )
+    btn_opacity: Any = (
+        rx.cond(is_loading, "0.6", "1")
+        if isinstance(is_loading, rx.Var)
+        else ("0.6" if is_loading else "1")
+    )
+
     return rx.cond(
         is_open,
         rx.box(
@@ -67,10 +111,12 @@ def confirm_delete_dialog(
                         align="start",
                         width="100%",
                     ),
+                    error_section,
                     rx.hstack(
                         rx.el.button(
                             "Batal",
                             type="button",
+                            disabled=is_loading,
                             on_click=on_cancel,
                             style=rx.Style(
                                 {
@@ -83,13 +129,15 @@ def confirm_delete_dialog(
                                     "font_family": FONT_FAMILY,
                                     "font_size": FontSize.SM,
                                     "font_weight": FontWeight.BOLD,
-                                    "cursor": "pointer",
+                                    "cursor": btn_cursor,
+                                    "opacity": btn_opacity,
                                 }
                             ),
                         ),
                         rx.el.button(
-                            "Ya, Hapus",
+                            confirm_label,
                             type="button",
+                            disabled=is_loading,
                             on_click=on_confirm,
                             style=rx.Style(
                                 {
@@ -102,7 +150,8 @@ def confirm_delete_dialog(
                                     "font_family": FONT_FAMILY,
                                     "font_size": FontSize.SM,
                                     "font_weight": FontWeight.BOLD,
-                                    "cursor": "pointer",
+                                    "cursor": btn_cursor,
+                                    "opacity": btn_opacity,
                                 }
                             ),
                         ),

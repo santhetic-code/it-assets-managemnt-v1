@@ -167,7 +167,7 @@ def _dynamic_multiselect_chip(key: str, opt: Any) -> rx.Component:
             rx.el.input(
                 type="checkbox",
                 checked=is_checked,
-                on_change=lambda _: AssetState.toggle_form_multiselect(key, opt),
+                on_change=AssetState.toggle_form_multiselect(key, opt),
                 style=rx.Style(
                     {
                         "width": "16px",
@@ -225,7 +225,7 @@ def _lokasi_field() -> rx.Component:
     return rx.vstack(
         _field_label("Lokasi", required=True),
         _select_input(
-            options=AssetState.master_lokasi_options,
+            options=AssetState.form_lokasi_options,
             value=AssetState.form_lokasi,
             on_change=AssetState.set_form_lokasi,
         ),
@@ -556,7 +556,7 @@ def _ssd_ram_form_section(is_ram: bool = False) -> rx.Component:
     is_unused = AssetState.form_is_sub_tidak_digunakan
     merk_lbl = "Merk serta Ukuran RAM" if is_ram else "Merk serta Ukuran SSD/HDD"
     tipe_lbl = "Tipe RAM (DDR3, DDR4, DDR5)" if is_ram else "Tipe SSD/HDD (SATA, M.2)"
-    tipe_opts = ["DDR3", "DDR4", "DDR5"] if is_ram else ["SATA", "M.2"]
+    tipe_opts = AssetState.form_ram_tipe_options if is_ram else AssetState.form_ssd_tipe_options
     return rx.vstack(
         _grid_2(
             rx.vstack(
@@ -667,7 +667,7 @@ def _ups_form_section() -> rx.Component:
             rx.vstack(
                 _field_label("Kategori Aki", required=True),
                 _select_input(
-                    options=["Satu Aki", "Dua Aki"],
+                    options=AssetState.form_ups_aki_options,
                     value=attrs["jenis_aki"],
                     on_change=lambda v: AssetState.set_form_attr("jenis_aki", v),
                 ),
@@ -1117,7 +1117,7 @@ def _lainnya_custom_form_section() -> rx.Component:
                 rx.el.button(
                     rx.icon(tag="trash-2", size=14, color=Color.DANGER_FG),
                     type="button",
-                    on_click=lambda: AssetState.remove_custom_field_row(idx),
+                    on_click=AssetState.remove_custom_field_row(idx),
                     style=rx.Style(
                         {
                             "height": Size.FILTER_CONTROL_H,
@@ -1233,6 +1233,32 @@ def asset_form_modal() -> rx.Component:
                             ),
                         ),
                         rx.cond(
+                            AssetState.form_warning != "",
+                            rx.hstack(
+                                rx.icon(
+                                    tag="triangle-alert",
+                                    size=16,
+                                    color=Color.WARNING_FG,
+                                ),
+                                rx.text(
+                                    AssetState.form_warning,
+                                    font_size=FontSize.SM,
+                                    font_weight=FontWeight.SEMIBOLD,
+                                    color=Color.WARNING_FG,
+                                ),
+                                spacing="2",
+                                align="center",
+                                width="100%",
+                                padding="10px 14px",
+                                style=rx.Style(
+                                    {
+                                        "background_color": Color.WARNING_BG,
+                                        "border_radius": Radius.CONTROL,
+                                    }
+                                ),
+                            ),
+                        ),
+                        rx.cond(
                             AssetState.form_sn_warning != "",
                             rx.hstack(
                                 rx.icon(
@@ -1316,6 +1342,7 @@ def asset_form_modal() -> rx.Component:
                     rx.el.button(
                         "Batal",
                         type="button",
+                        disabled=AssetState.is_saving,
                         on_click=AssetState.close_form_modal,
                         style=rx.Style(
                             {
@@ -1328,7 +1355,8 @@ def asset_form_modal() -> rx.Component:
                                 "font_family": FONT_FAMILY,
                                 "font_size": FontSize.SM,
                                 "font_weight": FontWeight.BOLD,
-                                "cursor": "pointer",
+                                "cursor": rx.cond(AssetState.is_saving, "not-allowed", "pointer"),
+                                "opacity": rx.cond(AssetState.is_saving, "0.6", "1"),
                             }
                         ),
                     ),
@@ -1336,8 +1364,13 @@ def asset_form_modal() -> rx.Component:
                         rx.cond(
                             AssetState.form_mode == "add",
                             rx.el.button(
-                                "Simpan & tambah lagi",
+                                rx.cond(
+                                    AssetState.is_saving,
+                                    "Menyimpan...",
+                                    "Simpan & tambah lagi",
+                                ),
                                 type="button",
+                                disabled=AssetState.is_saving,
                                 on_click=AssetState.save_and_add_another,
                                 style=rx.Style(
                                     {
@@ -1350,7 +1383,12 @@ def asset_form_modal() -> rx.Component:
                                         "font_family": FONT_FAMILY,
                                         "font_size": FontSize.SM,
                                         "font_weight": FontWeight.BOLD,
-                                        "cursor": "pointer",
+                                        "cursor": rx.cond(
+                                            AssetState.is_saving,
+                                            "not-allowed",
+                                            "pointer",
+                                        ),
+                                        "opacity": rx.cond(AssetState.is_saving, "0.6", "1"),
                                     }
                                 ),
                             ),
@@ -1358,11 +1396,16 @@ def asset_form_modal() -> rx.Component:
                         ),
                         rx.el.button(
                             rx.cond(
-                                AssetState.form_mode == "edit",
-                                "Simpan Perubahan",
-                                "Simpan Aset",
+                                AssetState.is_saving,
+                                "Menyimpan...",
+                                rx.cond(
+                                    AssetState.form_mode == "edit",
+                                    "Simpan Perubahan",
+                                    "Simpan Aset",
+                                ),
                             ),
                             type="button",
+                            disabled=AssetState.is_saving,
                             on_click=AssetState.save_asset_form,
                             style=rx.Style(
                                 {
@@ -1375,7 +1418,12 @@ def asset_form_modal() -> rx.Component:
                                     "font_family": FONT_FAMILY,
                                     "font_size": FontSize.SM,
                                     "font_weight": FontWeight.BOLD,
-                                    "cursor": "pointer",
+                                    "cursor": rx.cond(
+                                        AssetState.is_saving,
+                                        "not-allowed",
+                                        "pointer",
+                                    ),
+                                    "opacity": rx.cond(AssetState.is_saving, "0.6", "1"),
                                 }
                             ),
                         ),

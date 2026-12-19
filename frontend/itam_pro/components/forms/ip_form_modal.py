@@ -394,6 +394,7 @@ def ip_form_modal() -> rx.Component:
                     rx.el.button(
                         "Batal",
                         type="button",
+                        disabled=IPState.is_saving,
                         on_click=IPState.close_form_modal,
                         style=rx.Style(
                             {
@@ -406,15 +407,17 @@ def ip_form_modal() -> rx.Component:
                                 "font_family": FONT_FAMILY,
                                 "font_size": FontSize.SM,
                                 "font_weight": FontWeight.BOLD,
-                                "cursor": "pointer",
+                                "cursor": rx.cond(IPState.is_saving, "not-allowed", "pointer"),
+                                "opacity": rx.cond(IPState.is_saving, "0.6", "1"),
                             }
                         ),
                     ),
                     rx.cond(
                         IPState.form_mode == "add",
                         rx.el.button(
-                            "Simpan & tambah lagi",
+                            rx.cond(IPState.is_saving, "Menyimpan...", "Simpan & tambah lagi"),
                             type="button",
+                            disabled=IPState.is_saving,
                             on_click=IPState.save_and_add_another,
                             style=rx.Style(
                                 {
@@ -427,15 +430,17 @@ def ip_form_modal() -> rx.Component:
                                     "font_family": FONT_FAMILY,
                                     "font_size": FontSize.SM,
                                     "font_weight": FontWeight.BOLD,
-                                    "cursor": "pointer",
+                                    "cursor": rx.cond(IPState.is_saving, "not-allowed", "pointer"),
+                                    "opacity": rx.cond(IPState.is_saving, "0.6", "1"),
                                 }
                             ),
                         ),
                         rx.fragment(),
                     ),
                     rx.el.button(
-                        "Simpan",
+                        rx.cond(IPState.is_saving, "Menyimpan...", "Simpan"),
                         type="button",
+                        disabled=IPState.is_saving,
                         on_click=IPState.save_ip_form,
                         style=rx.Style(
                             {
@@ -448,7 +453,8 @@ def ip_form_modal() -> rx.Component:
                                 "font_family": FONT_FAMILY,
                                 "font_size": FontSize.SM,
                                 "font_weight": FontWeight.BOLD,
-                                "cursor": "pointer",
+                                "cursor": rx.cond(IPState.is_saving, "not-allowed", "pointer"),
+                                "opacity": rx.cond(IPState.is_saving, "0.6", "1"),
                                 "box_shadow": "0 4px 12px rgba(29, 78, 216, 0.25)",
                             }
                         ),

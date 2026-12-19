@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import math
+from datetime import date
 from typing import Any
 
 import reflex as rx
@@ -34,8 +35,31 @@ from itam_pro.services.mock.master_data import (
     MASTER_STATUS,
     MASTER_UKURAN_MONITOR,
 )
-from itam_pro.services.mock.seed import format_ukuran_layar
+from itam_pro.services.mock.seed import _extract_ups_merk_from_name, format_ukuran_layar
 from itam_pro.services.router_utils import get_current_params, get_current_raw_path
+
+_LEGACY_BLOK14_LOCATIONS: set[str] = {
+    "head office (blok 14)",
+    "head office (office blok 14)",
+}
+
+
+def _to_plain(val: Any) -> Any:
+    """Konversi rekursif dict/list agar bebas dari proxy state Reflex."""
+    if isinstance(val, dict):
+        return {str(k): _to_plain(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_to_plain(v) for v in val]
+    return val
+
+
+def _clean_display(val: Any) -> str:
+    """Bersihkan nilai placeholder tampilan ('—', '-') menjadi string kosong."""
+    if val is None:
+        return ""
+    text = str(val).strip()
+    return "" if text in ("—", "-") else text
+
 
 _DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
     "all": 0,
@@ -149,14 +173,21 @@ class AssetState(rx.State):
     form_mode: str = "add"  # "add" | "edit"
     form_category_locked: bool = False
     form_error: str = ""
+    form_warning: str = ""
     form_sn_warning: str = ""
+    is_saving: bool = False
+
+    # Snapshot data asli saat Edit untuk mencegah perubahan diam-diam
+    form_orig_item: dict[str, Any] = {}
+    form_initial_snapshot: dict[str, Any] = {}
+    form_orig_empty_required: list[str] = []
 
     # Field Inti pada Form
     form_id_aset: str = ""
     form_nama_aset: str = ""
     form_kategori: str = "Komputer"
     form_sn_pid: str = ""
-    form_tanggal_masuk: str = "2026-10-22"
+    form_tanggal_masuk: str = ""
     form_tanggal_keluar: str = ""
     form_kepemilikan: str = "XML"
     form_lokasi: str = "Blok 12"
@@ -194,6 +225,8 @@ class AssetState(rx.State):
         if self.form_kategori in ("Komputer", "PC", "Server"):
             updated["jenis"] = val
             self.form_status = "Backup" if val == "Backup" else "Digunakan"
+            if self.form_mode == "add":
+                self.form_id_aset = api_client.peek_next_id_sync(self.form_kategori, jenis=val)
             if val == "Backup":
                 self.form_nama_aset = ""
                 self.form_digunakan_oleh = ""
@@ -261,6 +294,8 @@ class AssetState(rx.State):
     delete_dialog_open: bool = False
     asset_to_delete: str = ""
     asset_to_delete_label: str = ""
+    is_deleting: bool = False
+    delete_error: str = ""
 
     # --- STATE FASE 2: DETAIL ASET (/assets/[id]), SERAH TERIMA, QR, & RELASI ---
     detail_asset_id: str = ""
@@ -761,6 +796,38 @@ class AssetState(rx.State):
     @rx.var(cache=True)
     def master_lokasi_options(self) -> list[str]:
         return list(MASTER_LOKASI)
+
+    @rx.var(cache=True)
+    def form_lokasi_options(self) -> list[str]:
+        opts = list(MASTER_LOKASI)
+        cur = (self.form_lokasi or "").strip()
+        if cur and cur not in opts:
+            return [cur, *opts]
+        return opts
+
+    @rx.var(cache=True)
+    def form_ups_aki_options(self) -> list[str]:
+        opts = ["Satu Aki", "Dua Aki"]
+        cur = str(self.form_attributes.get("jenis_aki") or "").strip()
+        if cur and cur not in opts:
+            return [cur, *opts]
+        return opts
+
+    @rx.var(cache=True)
+    def form_ssd_tipe_options(self) -> list[str]:
+        opts = ["SATA", "M.2"]
+        cur = str(self.form_attributes.get("tipe_memori") or "").strip()
+        if cur and cur not in opts:
+            return [cur, *opts]
+        return opts
+
+    @rx.var(cache=True)
+    def form_ram_tipe_options(self) -> list[str]:
+        opts = ["DDR3", "DDR4", "DDR5"]
+        cur = str(self.form_attributes.get("tipe_memori") or "").strip()
+        if cur and cur not in opts:
+            return [cur, *opts]
+        return opts
 
     @rx.var(cache=True)
     def master_kondisi_options(self) -> list[str]:
@@ -1432,11 +1499,117 @@ class AssetState(rx.State):
         }
         self.form_attributes = attrs
 
+    def _collect_empty_required_fields(self) -> list[tuple[str, str]]:
+        """Identifikasi field wajib yang masih kosong pada state form saat ini."""
+        kat = self.form_kategori
+        sub = self.form_sub_kategori
+        attrs = self.form_attributes or {}
+        user_val = self.form_digunakan_oleh.strip()
+        nama_val = self.form_nama_aset.strip()
+        missing: list[tuple[str, str]] = []
+
+        if kat == "Komputer":
+            if sub != "Backup" and not nama_val:
+                missing.append(("nama_aset", "Nama Aset / Hostname"))
+            if sub == "Operasional" and not user_val:
+                missing.append(("digunakan_oleh", "User / Pengguna"))
+            if sub != "Backup" and not str(attrs.get("os", "")).strip():
+                missing.append(("os", "Operasi System"))
+            for req_k, req_lbl in (
+                ("ram", "RAM"),
+                ("cpu", "Processor"),
+                ("mainboard", "Mainboard"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    missing.append((req_k, req_lbl))
+            if sub != "Backup" and not str(attrs.get("hdd_ssd", "")).strip():
+                missing.append(("hdd_ssd", "SSD/HDD"))
+        elif kat == "Laptop":
+            if not user_val:
+                missing.append(("digunakan_oleh", "Pengguna"))
+            if not str(attrs.get("os", "")).strip():
+                missing.append(("os", "Operasi System"))
+        elif kat == "Monitor":
+            if sub == "Digunakan" and not user_val:
+                missing.append(("digunakan_oleh", "Pengguna"))
+            if not str(attrs.get("merk", "")).strip():
+                missing.append(("merk", "Merk Monitor"))
+            if not str(attrs.get("ukuran_layar", "")).strip():
+                missing.append(("ukuran_layar", "Ukuran Layar"))
+            if not (attrs.get("konektivitas") or []):
+                missing.append(("konektivitas", "Konektivitas"))
+        elif kat == "Keyboard & Mouse":
+            if sub == "Digunakan" and not user_val:
+                missing.append(("digunakan_oleh", "Pengguna"))
+            if not str(attrs.get("merk", "")).strip():
+                missing.append(("merk", "Merk"))
+        elif kat in ("SSD & HDD", "RAM"):
+            if sub == "Digunakan" and not user_val:
+                missing.append(("digunakan_oleh", "ID Aset Komputer (Pengguna)"))
+            if not str(attrs.get("merk_ukuran", "")).strip():
+                missing.append(("merk_ukuran", f"Merk serta Ukuran {kat}"))
+            if not str(attrs.get("tipe_memori", "")).strip():
+                missing.append(("tipe_memori", f"Tipe {kat}"))
+        elif kat == "UPS":
+            if not str(attrs.get("merk", "")).strip():
+                missing.append(("merk", "Merk UPS"))
+            if not str(attrs.get("jenis_aki", "")).strip():
+                missing.append(("jenis_aki", "Kategori Aki"))
+            if not str(attrs.get("kapasitas_watt", "")).strip():
+                missing.append(("kapasitas_watt", "Kapasitas (Satuan Watt)"))
+            if sub == "Digunakan" and not str(attrs.get("id_pc_terhubung", "")).strip():
+                missing.append(("id_pc_terhubung", "ID PC"))
+        elif kat == "AC":
+            if not str(attrs.get("merk", "")).strip():
+                missing.append(("merk", "Merk AC"))
+            if not str(attrs.get("ruangan", "")).strip():
+                missing.append(("ruangan", "Ruangan"))
+        elif kat == "CCTV":
+            if not str(attrs.get("merk", "")).strip():
+                missing.append(("merk", "Merk CCTV"))
+            if not str(attrs.get("ruangan", "")).strip():
+                missing.append(("ruangan", "Ruangan"))
+        elif kat == "Kendaraan":
+            for req_k, req_lbl in (
+                ("jenis_kendaraan", "Jenis Kendaraan"),
+                ("merk_tipe", "Merk Tipe Kendaraan"),
+                ("plat_nomor", "Plat Nomor"),
+                ("pajak_tahunan", "Tanggal Jatuh Tempo Pajak Tahunan"),
+                ("pajak_5tahunan", "Tanggal Jatuh Tempo Pajak 5 Tahunan"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    missing.append((req_k, req_lbl))
+        elif kat == "Furnitur":
+            if not str(attrs.get("jenis_furnitur", "")).strip():
+                missing.append(("jenis_furnitur", "Jenis Furnitur"))
+            if sub == "Digunakan" and not user_val:
+                missing.append(("digunakan_oleh", "Digunakan (User)"))
+        elif kat == "Jaringan":
+            for req_k, req_lbl in (
+                ("jenis_perangkat", "Jenis Perangkat"),
+                ("merk_tipe", "Merk & Tipe Model"),
+                ("ruangan", "Ruangan / Titik Penempatan"),
+            ):
+                if not str(attrs.get(req_k, "")).strip():
+                    missing.append((req_k, req_lbl))
+        else:
+            if not self.form_custom_table_name.strip():
+                missing.append(("kategori_kustom", "Nama Tabel / Kategori Kustom"))
+            if not nama_val:
+                missing.append(("nama_aset", "Nama Item / Barang"))
+
+        return missing
+
     @rx.event
     def open_add_modal(self) -> None:
         self.form_mode = "add"
         self.form_error = ""
+        self.form_warning = ""
         self.form_sn_warning = ""
+        self.is_saving = False
+        self.form_orig_item = {}
+        self.form_initial_snapshot = {}
+        self.form_orig_empty_required = []
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
 
@@ -1448,10 +1621,9 @@ class AssetState(rx.State):
             self.form_category_locked = False
             self.form_kategori = "Komputer"
 
-        self.form_id_aset = api_client.peek_next_id_sync(self.form_kategori)
         self.form_nama_aset = ""
         self.form_sn_pid = ""
-        self.form_tanggal_masuk = "2026-10-22"
+        self.form_tanggal_masuk = date.today().isoformat()
         self.form_tanggal_keluar = ""
         self.form_kepemilikan = "XML"
         self.form_lokasi = "Blok 12"
@@ -1459,14 +1631,22 @@ class AssetState(rx.State):
         self.form_digunakan_oleh = ""
         self.form_catatan = ""
         self._init_default_attributes(self.form_kategori)
+        self.form_id_aset = api_client.peek_next_id_sync(
+            self.form_kategori,
+            jenis=self.form_sub_kategori,
+        )
         self.form_modal_open = True
 
     def _populate_form_from_item(self, item: dict[str, Any], mode: str) -> None:
+        plain_item = _to_plain(item)
         self.form_mode = mode
         self.form_error = ""
+        self.form_warning = ""
+        self.is_saving = False
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
-        raw_kat = str(item.get("kategori", "Komputer"))
+
+        raw_kat = str(plain_item.get("kategori") or "Komputer")
         cfg = get_config_for_category_name(raw_kat)
         kategori = cfg["included_categories"][0] if cfg else raw_kat
         self.form_kategori = kategori
@@ -1474,29 +1654,37 @@ class AssetState(rx.State):
 
         self._init_default_attributes(kategori)
 
+        self.form_nama_aset = str(plain_item.get("nama_aset") or "")
+        self.form_sn_pid = _clean_display(plain_item.get("sn_pid"))
         if mode == "edit":
-            self.form_id_aset = str(item.get("id_aset", ""))
-            self.form_nama_aset = str(item.get("nama_aset", ""))
+            self.form_tanggal_masuk = _clean_display(
+                plain_item.get("tanggal_masuk_gudang")
+                or plain_item.get("tanggal_masuk")
+                or plain_item.get("tanggal_perolehan")
+            )
+            self.form_tanggal_keluar = _clean_display(plain_item.get("tanggal_keluar_gudang"))
+            self.form_kepemilikan = _clean_display(plain_item.get("kepemilikan"))
         else:
-            self.form_id_aset = api_client.peek_next_id_sync(kategori)
-            self.form_nama_aset = str(item.get("nama_aset", ""))
+            self.form_tanggal_masuk = date.today().isoformat()
+            self.form_tanggal_keluar = ""
+            self.form_kepemilikan = _clean_display(plain_item.get("kepemilikan")) or "XML"
 
-        sn_val = str(item.get("sn_pid", ""))
-        self.form_sn_pid = "" if sn_val in ("—", "-") else sn_val
-        lok_val = str(item.get("lokasi", "Blok 12"))
-        self.form_lokasi = (
-            lok_val if lok_val in MASTER_LOKASI else "Blok 12"
-        )
-        self.form_kondisi = str(item.get("kondisi", "Baik"))
-        st_val = str(item.get("status", "Digunakan"))
+        raw_lok = _clean_display(plain_item.get("lokasi"))
+        if raw_lok.lower() in _LEGACY_BLOK14_LOCATIONS:
+            self.form_lokasi = "Blok 14"
+        elif raw_lok:
+            self.form_lokasi = raw_lok
+        else:
+            self.form_lokasi = "" if mode == "edit" else "Blok 12"
+
+        self.form_kondisi = _clean_display(plain_item.get("kondisi")) or "Baik"
+        st_val = _clean_display(plain_item.get("status")) or "Digunakan"
         self.form_status = st_val
-        user_val = str(item.get("digunakan_oleh", ""))
-        self.form_digunakan_oleh = "" if user_val in ("—", "-") else user_val
-        cat_val = str(item.get("catatan", ""))
-        self.form_catatan = "" if cat_val in ("—", "-") else cat_val
+        self.form_digunakan_oleh = _clean_display(plain_item.get("digunakan_oleh"))
+        self.form_catatan = _clean_display(plain_item.get("catatan"))
 
         attrs: dict[str, Any] = dict(self.form_attributes)
-        raw_attrs: dict[str, Any] = item.get("attributes") or {}
+        raw_attrs: dict[str, Any] = _to_plain(plain_item.get("attributes") or {})
         for k, v in raw_attrs.items():
             if k == "konektivitas" and isinstance(v, list):
                 attrs[k] = [str(x) for x in v]
@@ -1510,31 +1698,141 @@ class AssetState(rx.State):
                     if isinstance(r, dict)
                 ] or [{"label": "Harga", "value": ""}]
             else:
-                attrs[k] = "" if str(v) in ("—", "-") else str(v)
+                attrs[k] = _clean_display(v)
 
         if kategori == "Komputer":
-            j_val = str(attrs.get("jenis") or item.get("jenis") or "Operasional")
+            j_val = _clean_display(attrs.get("jenis")) or _clean_display(plain_item.get("jenis"))
+            if not j_val:
+                if raw_kat.lower() == "server":
+                    j_val = "Backup" if st_val in ("Cadangan", "Backup") else "Server"
+                else:
+                    j_val = "Backup" if st_val in ("Cadangan", "Backup") else "Operasional"
             self.form_sub_kategori = (
                 j_val if j_val in ("Operasional", "Server", "Backup") else "Operasional"
             )
             attrs["jenis"] = self.form_sub_kategori
-        elif kategori in (
-            "Monitor",
-            "Keyboard & Mouse",
-            "SSD & HDD",
-            "RAM",
-            "UPS",
-            "Furnitur",
-        ):
+            for spec_key in ("os", "ram", "vga", "cpu", "mainboard", "hdd_ssd"):
+                if not _clean_display(attrs.get(spec_key)):
+                    attrs[spec_key] = _clean_display(plain_item.get(spec_key))
+        elif kategori == "UPS":
             self.form_sub_kategori = (
                 "Digunakan" if st_val == "Digunakan" else "Tidak Digunakan"
             )
+            merk_val = (
+                _clean_display(attrs.get("merk"))
+                or _clean_display(plain_item.get("merk"))
+                or _clean_display(plain_item.get("merek"))
+                or _extract_ups_merk_from_name(self.form_nama_aset)
+            )
+            attrs["merk"] = merk_val
+            aki_val = (
+                _clean_display(attrs.get("jenis_aki"))
+                or _clean_display(plain_item.get("jenis_aki"))
+                or _clean_display(plain_item.get("baterai"))
+            )
+            if aki_val:
+                attrs["jenis_aki"] = aki_val
+            watt_val = (
+                _clean_display(attrs.get("kapasitas_watt"))
+                or _clean_display(plain_item.get("kapasitas_watt"))
+                or _clean_display(attrs.get("kapasitas_va"))
+                or _clean_display(plain_item.get("kapasitas_va"))
+            )
+            attrs["kapasitas_watt"] = watt_val
+            id_pc_val = (
+                _clean_display(attrs.get("id_pc_terhubung"))
+                or _clean_display(plain_item.get("id_pc_terhubung"))
+                or _clean_display(attrs.get("beban_perangkat"))
+                or _clean_display(plain_item.get("beban_perangkat"))
+            )
+            if id_pc_val.upper() == "BACKUP":
+                id_pc_val = ""
+            attrs["id_pc_terhubung"] = id_pc_val
+        elif kategori in ("SSD & HDD", "RAM"):
+            self.form_sub_kategori = (
+                "Digunakan" if st_val == "Digunakan" else "Tidak Digunakan"
+            )
+            attrs["merk_ukuran"] = (
+                _clean_display(attrs.get("merk_ukuran"))
+                or _clean_display(plain_item.get("merk_ukuran"))
+                or self.form_nama_aset
+            )
+            tipe_val = (
+                _clean_display(attrs.get("tipe_memori"))
+                or _clean_display(attrs.get("tipe"))
+                or _clean_display(plain_item.get("tipe_memori"))
+            )
+            if tipe_val:
+                attrs["tipe_memori"] = tipe_val
+        elif kategori in ("Monitor", "Keyboard & Mouse", "Furnitur"):
+            self.form_sub_kategori = (
+                "Digunakan" if st_val == "Digunakan" else "Tidak Digunakan"
+            )
+            if kategori == "Monitor":
+                attrs["merk"] = _clean_display(attrs.get("merk")) or _clean_display(
+                    plain_item.get("merk")
+                )
+                attrs["ukuran_layar"] = _clean_display(
+                    attrs.get("ukuran_layar")
+                ) or _clean_display(plain_item.get("ukuran_layar"))
+                if not attrs.get("konektivitas") and isinstance(
+                    plain_item.get("konektivitas"), list
+                ):
+                    attrs["konektivitas"] = [str(x) for x in plain_item["konektivitas"]]
+            elif kategori == "Keyboard & Mouse":
+                attrs["merk"] = _clean_display(attrs.get("merk")) or _clean_display(
+                    plain_item.get("merk")
+                )
+            elif kategori == "Furnitur":
+                jf = _clean_display(attrs.get("jenis_furnitur")) or _clean_display(
+                    plain_item.get("jenis_furnitur")
+                )
+                if jf:
+                    attrs["jenis_furnitur"] = jf
         elif kategori == "Lainnya":
-            self.form_custom_table_name = str(
-                attrs.get("kategori_kustom") or item.get("kategori_kustom") or ""
+            self.form_custom_table_name = _clean_display(
+                attrs.get("kategori_kustom") or plain_item.get("kategori_kustom")
             )
 
         self.form_attributes = attrs
+
+        if mode == "edit":
+            self.form_id_aset = str(plain_item.get("id_aset") or "")
+            self.form_orig_item = plain_item
+            self.form_initial_snapshot = {
+                "kategori": self.form_kategori,
+                "sub_kategori": self.form_sub_kategori,
+                "nama_aset": self.form_nama_aset,
+                "sn_pid": self.form_sn_pid,
+                "tanggal_masuk_gudang": self.form_tanggal_masuk,
+                "tanggal_keluar_gudang": self.form_tanggal_keluar,
+                "kepemilikan": self.form_kepemilikan,
+                "lokasi": self.form_lokasi,
+                "kondisi": self.form_kondisi,
+                "status": self.form_status,
+                "digunakan_oleh": self.form_digunakan_oleh,
+                "catatan": self.form_catatan,
+                "custom_table_name": self.form_custom_table_name,
+                "custom_fields": _to_plain(self.form_custom_fields),
+                "attributes": _to_plain(attrs),
+            }
+            missing_orig = self._collect_empty_required_fields()
+            self.form_orig_empty_required = [k for k, _ in missing_orig]
+            if missing_orig:
+                labels = ", ".join(lbl for _, lbl in missing_orig)
+                self.form_warning = (
+                    f"Data lama memiliki field wajib yang masih kosong ({labels}). "
+                    "Perubahan tetap dapat disimpan."
+                )
+        else:
+            self.form_id_aset = api_client.peek_next_id_sync(
+                kategori,
+                jenis=self.form_sub_kategori,
+            )
+            self.form_orig_item = {}
+            self.form_initial_snapshot = {}
+            self.form_orig_empty_required = []
+
         self._check_sn_warning()
         self.form_modal_open = True
 
@@ -1566,17 +1864,23 @@ class AssetState(rx.State):
 
     @rx.event
     def close_form_modal(self) -> None:
+        if self.is_saving:
+            return
         if self.form_modal_open:
             self.form_modal_open = False
         self.form_error = ""
+        self.form_warning = ""
         self.form_sn_warning = ""
 
     @rx.event
     def set_form_kategori(self, val: str) -> None:
         self.form_kategori = val
-        if self.form_mode == "add":
-            self.form_id_aset = api_client.peek_next_id_sync(val)
         self._init_default_attributes(val)
+        if self.form_mode == "add":
+            self.form_id_aset = api_client.peek_next_id_sync(
+                val,
+                jenis=self.form_sub_kategori,
+            )
 
     @rx.event
     def set_form_nama_aset(self, val: str) -> None:
@@ -1654,11 +1958,33 @@ class AssetState(rx.State):
         self.form_attributes = updated
 
     def _validate_and_build_payload(self) -> dict[str, Any] | None:
-        """Validasi form sesuai aturan spesifik 13 kategori di PEROMBAKAN MENU ASET.txt."""
+        """Validasi form 13 kategori dan bangun payload (delta bersih saat Edit)."""
         self.form_error = ""
+        is_edit = self.form_mode == "edit"
+        orig_empty = set(self.form_orig_empty_required) if is_edit else set()
+
+        missing_fields = self._collect_empty_required_fields()
+        blocking_missing = [
+            (k, lbl) for k, lbl in missing_fields if not (is_edit and k in orig_empty)
+        ]
+        legacy_warnings = [lbl for k, lbl in missing_fields if (is_edit and k in orig_empty)]
+
+        if blocking_missing:
+            _, first_lbl = blocking_missing[0]
+            self.form_error = f"Field '{first_lbl}' wajib diisi."
+            return None
+
+        if legacy_warnings:
+            self.form_warning = (
+                f"Data lama memiliki field wajib yang masih kosong ({', '.join(legacy_warnings)}). "
+                "Perubahan tetap dapat disimpan."
+            )
+        else:
+            self.form_warning = ""
+
         kat = self.form_kategori
         sub = self.form_sub_kategori
-        attrs: dict[str, Any] = dict(self.form_attributes)
+        attrs: dict[str, Any] = _to_plain(self.form_attributes or {})
         user_val = self.form_digunakan_oleh.strip()
         nama_input = self.form_nama_aset.strip()
         status_final = self.form_status
@@ -1666,106 +1992,32 @@ class AssetState(rx.State):
         if kat == "Komputer":
             attrs["jenis"] = sub or "Operasional"
             status_final = "Backup" if sub == "Backup" else "Digunakan"
-            if sub != "Backup" and not nama_input:
-                self.form_error = "Nama Aset / Hostname wajib diisi."
-                return None
-            if sub != "Backup" and not str(attrs.get("os", "")).strip():
-                self.form_error = "Operasi System wajib diisi."
-                return None
-            for req_k, req_lbl in (
-                ("ram", "RAM"),
-                ("cpu", "Processor"),
-                ("mainboard", "Mainboard"),
-            ):
-                if not str(attrs.get(req_k, "")).strip():
-                    self.form_error = f"Field '{req_lbl}' wajib diisi."
-                    return None
-            if sub != "Backup" and not str(attrs.get("hdd_ssd", "")).strip():
-                self.form_error = "SSD/HDD wajib diisi."
-                return None
-            nama_final = (
-                f"PC Backup {self.form_id_aset}"
-                if sub == "Backup"
-                else nama_input
-            )
-            if sub == "Operasional" and not user_val:
-                user_val = nama_final
-            elif sub == "Backup":
+            nama_final = f"PC Backup {self.form_id_aset}" if sub == "Backup" else nama_input
+            if sub == "Backup":
                 user_val = ""
-
         elif kat == "Laptop":
             status_final = "Digunakan"
-            if not user_val:
-                self.form_error = "Pengguna wajib diisi."
-                return None
-            if not str(attrs.get("os", "")).strip():
-                self.form_error = "Operasi System wajib diisi."
-                return None
             merk_lpt = str(attrs.get("merk", "")).strip()
             nama_final = f"Laptop {merk_lpt or user_val}".strip()
-
         elif kat == "Monitor":
             status_final = sub or "Digunakan"
-            if status_final == "Digunakan" and not user_val:
-                self.form_error = "Pengguna wajib diisi untuk Monitor yang digunakan."
-                return None
             if status_final != "Digunakan":
                 user_val = ""
-            if not str(attrs.get("merk", "")).strip():
-                self.form_error = "Merk Monitor wajib diisi."
-                return None
-            if not str(attrs.get("ukuran_layar", "")).strip():
-                self.form_error = "Ukuran Layar wajib diisi."
-                return None
-            kon_list = attrs.get("konektivitas") or []
-            if not kon_list:
-                self.form_error = "Pilih minimal satu Konektivitas (HDMI/VGA/DVI)."
-                return None
             uk_disp = format_ukuran_layar(attrs.get("ukuran_layar", ""))
             nama_final = f"Monitor {attrs.get('merk', '')} {uk_disp}".strip()
-
         elif kat == "Keyboard & Mouse":
             status_final = sub or "Digunakan"
-            if status_final == "Digunakan" and not user_val:
-                self.form_error = "Pengguna wajib diisi untuk kategori Digunakan."
-                return None
             if status_final != "Digunakan":
                 user_val = ""
-            if not str(attrs.get("merk", "")).strip():
-                self.form_error = "Merk wajib diisi."
-                return None
             nama_final = f"KBM {attrs.get('merk', '')}".strip()
-
         elif kat in ("SSD & HDD", "RAM"):
             status_final = sub or "Digunakan"
-            if status_final == "Digunakan" and not user_val:
-                self.form_error = "ID Aset Komputer (Pengguna) wajib diisi."
-                return None
             if status_final != "Digunakan":
                 user_val = ""
-            if not str(attrs.get("merk_ukuran", "")).strip():
-                self.form_error = f"Merk serta Ukuran {kat} wajib diisi."
-                return None
-            if not str(attrs.get("tipe_memori", "")).strip():
-                self.form_error = f"Tipe {kat} wajib dipilih."
-                return None
             nama_final = str(attrs.get("merk_ukuran", "")).strip()
-
         elif kat == "UPS":
             status_final = sub or "Digunakan"
-            if not str(attrs.get("merk", "")).strip():
-                self.form_error = "Merk UPS wajib diisi."
-                return None
-            if not str(attrs.get("jenis_aki", "")).strip():
-                self.form_error = "Kategori Aki wajib dipilih."
-                return None
-            if not str(attrs.get("kapasitas_watt", "")).strip():
-                self.form_error = "Kapasitas (Satuan Watt) wajib diisi."
-                return None
             id_pc = str(attrs.get("id_pc_terhubung", "")).strip()
-            if status_final == "Digunakan" and not id_pc:
-                self.form_error = "ID PC yang memakai UPS ini wajib diisi."
-                return None
             if status_final != "Digunakan":
                 attrs["id_pc_terhubung"] = ""
                 user_val = ""
@@ -1774,87 +2026,32 @@ class AssetState(rx.State):
             nama_final = (
                 f"UPS {attrs.get('merk', '')} {attrs.get('kapasitas_watt', '')}W"
             ).strip()
-
         elif kat == "AC":
             status_final = "Digunakan"
-            if not str(attrs.get("merk", "")).strip():
-                self.form_error = "Merk AC wajib diisi."
-                return None
-            if not str(attrs.get("ruangan", "")).strip():
-                self.form_error = "Ruangan wajib diisi."
-                return None
             user_val = str(attrs.get("ruangan", "")).strip()
             nama_final = f"AC {attrs.get('merk', '')} - {user_val}".strip()
-
         elif kat == "CCTV":
-            if not str(attrs.get("merk", "")).strip():
-                self.form_error = "Merk CCTV wajib diisi."
-                return None
-            if not str(attrs.get("ruangan", "")).strip():
-                self.form_error = "Ruangan wajib diisi."
-                return None
             status_final = self.form_status or "Aktif"
             attrs["status_cctv"] = status_final
             user_val = str(attrs.get("ruangan", "")).strip()
             nama_final = f"CCTV {attrs.get('merk', '')} - {user_val}".strip()
-
         elif kat == "Kendaraan":
             status_final = "Digunakan"
-            for req_k, req_lbl in (
-                ("jenis_kendaraan", "Jenis Kendaraan"),
-                ("merk_tipe", "Merk Tipe Kendaraan"),
-                ("plat_nomor", "Plat Nomor"),
-                ("pajak_tahunan", "Tanggal Jatuh Tempo Pajak Tahunan"),
-                ("pajak_5tahunan", "Tanggal Jatuh Tempo Pajak 5 Tahunan"),
-            ):
-                if not str(attrs.get(req_k, "")).strip():
-                    self.form_error = f"Field '{req_lbl}' wajib diisi."
-                    return None
             user_val = str(attrs.get("plat_nomor", "")).strip()
-            nama_final = (
-                f"{attrs.get('merk_tipe', '')} ({user_val})"
-            ).strip()
-
+            nama_final = f"{attrs.get('merk_tipe', '')} ({user_val})".strip()
         elif kat == "Furnitur":
             status_final = sub or "Digunakan"
-            if not str(attrs.get("jenis_furnitur", "")).strip():
-                self.form_error = "Jenis Furnitur wajib dipilih."
-                return None
-            if status_final == "Digunakan" and not user_val:
-                self.form_error = "Digunakan (User) wajib diisi."
-                return None
             if status_final != "Digunakan":
                 user_val = ""
-            nama_final = (
-                f"{attrs.get('jenis_furnitur', 'Furnitur')} - {self.form_lokasi}"
-            ).strip()
-
+            nama_final = f"{attrs.get('jenis_furnitur', 'Furnitur')} - {self.form_lokasi}".strip()
         elif kat == "Jaringan":
             status_final = "Digunakan"
-            for req_k, req_lbl in (
-                ("jenis_perangkat", "Jenis Perangkat"),
-                ("merk_tipe", "Merk & Tipe Model"),
-                ("ruangan", "Ruangan / Titik Penempatan"),
-            ):
-                if not str(attrs.get(req_k, "")).strip():
-                    self.form_error = f"Field '{req_lbl}' wajib diisi."
-                    return None
             user_val = str(attrs.get("ruangan", "")).strip()
             nama_final = (
                 f"{attrs.get('jenis_perangkat', '')} {attrs.get('merk_tipe', '')}"
             ).strip()
-
         else:
-            # Menu 13: Lainnya (Tabel Kustom)
             tbl_name = self.form_custom_table_name.strip()
-            if not tbl_name:
-                self.form_error = (
-                    "Nama Tabel / Kategori Kustom wajib diisi (contoh: Obeng)."
-                )
-                return None
-            if not nama_input:
-                self.form_error = "Nama Item / Barang wajib diisi."
-                return None
             clean_custom: list[dict[str, str]] = []
             summary_parts: list[str] = []
             for row in self.form_custom_fields:
@@ -1871,52 +2068,212 @@ class AssetState(rx.State):
             nama_final = nama_input
             status_final = "Digunakan"
 
-        return {
-            "nama_aset": nama_final,
-            "kategori": kat,
-            "sn_pid": self.form_sn_pid.strip(),
-            "tanggal_masuk_gudang": self.form_tanggal_masuk.strip(),
-            "tanggal_keluar_gudang": self.form_tanggal_keluar.strip(),
-            "kepemilikan": self.form_kepemilikan,
-            "lokasi": self.form_lokasi,
-            "kondisi": self.form_kondisi,
-            "status": status_final,
-            "digunakan_oleh": user_val,
-            "catatan": self.form_catatan.strip(),
-            "attributes": attrs,
-        }
+        if not is_edit:
+            return {
+                "nama_aset": nama_final,
+                "kategori": kat,
+                "sn_pid": self.form_sn_pid.strip(),
+                "tanggal_masuk_gudang": self.form_tanggal_masuk.strip(),
+                "tanggal_keluar_gudang": self.form_tanggal_keluar.strip(),
+                "kepemilikan": self.form_kepemilikan,
+                "lokasi": self.form_lokasi,
+                "kondisi": self.form_kondisi,
+                "status": status_final,
+                "digunakan_oleh": user_val,
+                "catatan": self.form_catatan.strip(),
+                "attributes": attrs,
+            }
+
+        # Mode EDIT: hanya sertakan field yang benar-benar diubah oleh pengguna
+        orig = _to_plain(self.form_orig_item or {})
+        snap = _to_plain(self.form_initial_snapshot or {})
+        orig_attrs: dict[str, Any] = _to_plain(orig.get("attributes") or {})
+        snap_attrs: dict[str, Any] = _to_plain(snap.get("attributes") or {})
+
+        edit_payload: dict[str, Any] = {}
+        kat_changed = kat != snap.get("kategori")
+        sub_changed = sub != snap.get("sub_kategori")
+
+        if kat_changed:
+            edit_payload["kategori"] = kat
+        elif kat == "Komputer" and sub_changed:
+            if sub == "Server":
+                edit_payload["kategori"] = "Server"
+            elif str(orig.get("kategori") or "") == "Server" and sub == "Operasional":
+                edit_payload["kategori"] = "PC"
+
+        if kat_changed:
+            edit_payload["status"] = status_final
+        elif kat == "CCTV" and self.form_status != snap.get("status"):
+            edit_payload["status"] = self.form_status
+        elif sub_changed and kat in (
+            "Komputer",
+            "Monitor",
+            "Keyboard & Mouse",
+            "SSD & HDD",
+            "RAM",
+            "UPS",
+            "Furnitur",
+        ):
+            edit_payload["status"] = status_final
+
+        if self.form_sn_pid.strip() != str(snap.get("sn_pid") or "").strip():
+            edit_payload["sn_pid"] = self.form_sn_pid.strip()
+        if self.form_tanggal_masuk.strip() != str(snap.get("tanggal_masuk_gudang") or "").strip():
+            edit_payload["tanggal_masuk_gudang"] = self.form_tanggal_masuk.strip()
+        if self.form_tanggal_keluar.strip() != str(snap.get("tanggal_keluar_gudang") or "").strip():
+            edit_payload["tanggal_keluar_gudang"] = self.form_tanggal_keluar.strip()
+        if self.form_kepemilikan != snap.get("kepemilikan"):
+            edit_payload["kepemilikan"] = self.form_kepemilikan
+        if self.form_lokasi != snap.get("lokasi"):
+            edit_payload["lokasi"] = self.form_lokasi
+        if self.form_kondisi != snap.get("kondisi"):
+            edit_payload["kondisi"] = self.form_kondisi
+        if self.form_catatan.strip() != str(snap.get("catatan") or "").strip():
+            edit_payload["catatan"] = self.form_catatan.strip()
+
+        orig_user_form = str(snap.get("digunakan_oleh") or "").strip()
+        if kat == "UPS":
+            id_pc_changed = str(attrs.get("id_pc_terhubung") or "").strip() != str(
+                snap_attrs.get("id_pc_terhubung") or ""
+            ).strip()
+            if id_pc_changed or sub_changed or kat_changed:
+                edit_payload["digunakan_oleh"] = user_val
+        elif kat in ("AC", "CCTV", "Jaringan"):
+            ruang_changed = str(attrs.get("ruangan") or "").strip() != str(
+                snap_attrs.get("ruangan") or ""
+            ).strip()
+            if ruang_changed or kat_changed:
+                edit_payload["digunakan_oleh"] = user_val
+        elif kat == "Kendaraan":
+            plat_changed = str(attrs.get("plat_nomor") or "").strip() != str(
+                snap_attrs.get("plat_nomor") or ""
+            ).strip()
+            if plat_changed or kat_changed:
+                edit_payload["digunakan_oleh"] = user_val
+        elif user_val != orig_user_form or sub_changed or kat_changed:
+            edit_payload["digunakan_oleh"] = user_val
+
+        # Hitung diff atribut yang benar-benar diubah
+        attrs_diff: dict[str, Any] = {}
+        for k, v in attrs.items():
+            if k in ("status_cctv", "kategori_kustom", "custom_fields", "ringkasan_kolom_kustom"):
+                continue
+            if v != snap_attrs.get(k):
+                attrs_diff[k] = v
+
+        if kat == "CCTV" and self.form_status != snap.get("status"):
+            attrs_diff["status_cctv"] = self.form_status
+
+        if kat == "Lainnya":
+            snap_tbl = str(snap.get("custom_table_name") or "").strip()
+            if self.form_custom_table_name.strip() != snap_tbl:
+                attrs_diff["kategori_kustom"] = attrs.get("kategori_kustom", "")
+            if _to_plain(self.form_custom_fields) != snap.get("custom_fields"):
+                attrs_diff["custom_fields"] = attrs.get("custom_fields", [])
+                attrs_diff["ringkasan_kolom_kustom"] = attrs.get("ringkasan_kolom_kustom", "—")
+
+        # Perbarui nama_aset hanya jika pengguna mengubah field terkait
+        name_should_update = False
+        if kat_changed:
+            name_should_update = True
+        elif kat in ("Komputer", "Lainnya"):
+            if nama_input != str(snap.get("nama_aset") or "").strip():
+                name_should_update = True
+            elif kat == "Komputer" and sub_changed and sub == "Backup":
+                name_should_update = True
+        elif kat == "Laptop":
+            name_should_update = ("merk" in attrs_diff) or ("digunakan_oleh" in edit_payload)
+        elif kat == "Monitor":
+            name_should_update = ("merk" in attrs_diff) or ("ukuran_layar" in attrs_diff)
+        elif kat == "Keyboard & Mouse":
+            name_should_update = "merk" in attrs_diff
+        elif kat in ("SSD & HDD", "RAM"):
+            name_should_update = "merk_ukuran" in attrs_diff
+        elif kat == "UPS":
+            name_should_update = ("merk" in attrs_diff) or ("kapasitas_watt" in attrs_diff)
+        elif kat in ("AC", "CCTV"):
+            name_should_update = ("merk" in attrs_diff) or ("ruangan" in attrs_diff)
+        elif kat == "Kendaraan":
+            name_should_update = ("merk_tipe" in attrs_diff) or ("plat_nomor" in attrs_diff)
+        elif kat == "Furnitur":
+            name_should_update = ("jenis_furnitur" in attrs_diff) or ("lokasi" in edit_payload)
+        elif kat == "Jaringan":
+            name_should_update = ("jenis_perangkat" in attrs_diff) or ("merk_tipe" in attrs_diff)
+
+        if name_should_update and nama_final:
+            edit_payload["nama_aset"] = nama_final
+
+        if kat_changed:
+            edit_payload["attributes"] = attrs
+        elif attrs_diff:
+            merged_attrs = dict(orig_attrs)
+            merged_attrs.update(attrs_diff)
+            if "id_pc_terhubung" in attrs_diff and "beban_perangkat" in orig_attrs:
+                merged_attrs["beban_perangkat"] = attrs_diff["id_pc_terhubung"]
+            if "tipe_memori" in attrs_diff and "tipe" in orig_attrs:
+                merged_attrs["tipe"] = attrs_diff["tipe_memori"]
+            if "os" in attrs_diff and "operasi_system" in orig_attrs:
+                merged_attrs["operasi_system"] = attrs_diff["os"]
+            edit_payload["attributes"] = merged_attrs
+
+        return edit_payload
 
     @rx.event
     async def save_asset_form(self) -> None:
+        if self.is_saving:
+            return
         payload = self._validate_and_build_payload()
         if payload is None:
             return
 
-        if self.form_mode == "edit":
-            await api_client.update_asset(asset_id=self.form_id_aset, payload=payload)
-        else:
+        self.is_saving = True
+        self.form_error = ""
+        try:
+            if self.form_mode == "edit":
+                await api_client.update_asset(asset_id=self.form_id_aset, payload=payload)
+            else:
+                try:
+                    dup_count = int(self.form_duplicate_count.strip())
+                    dup_count = max(1, min(50, dup_count))
+                except (ValueError, AttributeError):
+                    dup_count = max(1, min(50, getattr(self, "duplicate_count_form", 1)))
+                await api_client.create_assets(payload=payload, duplicate_count=dup_count)
+
+            self.form_modal_open = False
+            self.form_warning = ""
+            await self.fetch_assets()
+            if self.form_mode == "edit" and self.detail_asset_id == self.form_id_aset:
+                await self.load_asset_detail_page()
+        except Exception as exc:
+            self.form_error = str(exc) or "Gagal menyimpan data aset."
+        finally:
+            self.is_saving = False
+
+    @rx.event
+    async def save_and_add_another(self) -> None:
+        if self.is_saving:
+            return
+        payload = self._validate_and_build_payload()
+        if payload is None:
+            return
+
+        self.is_saving = True
+        self.form_error = ""
+        try:
             try:
                 dup_count = int(self.form_duplicate_count.strip())
                 dup_count = max(1, min(50, dup_count))
             except (ValueError, AttributeError):
                 dup_count = max(1, min(50, getattr(self, "duplicate_count_form", 1)))
             await api_client.create_assets(payload=payload, duplicate_count=dup_count)
-
-        self.form_modal_open = False
-        await self.fetch_assets()
-
-    @rx.event
-    async def save_and_add_another(self) -> None:
-        payload = self._validate_and_build_payload()
-        if payload is None:
+            await self.fetch_assets()
+        except Exception as exc:
+            self.form_error = str(exc) or "Gagal menyimpan data aset."
             return
-        try:
-            dup_count = int(self.form_duplicate_count.strip())
-            dup_count = max(1, min(50, dup_count))
-        except (ValueError, AttributeError):
-            dup_count = max(1, min(50, getattr(self, "duplicate_count_form", 1)))
-        await api_client.create_assets(payload=payload, duplicate_count=dup_count)
-        await self.fetch_assets()
+        finally:
+            self.is_saving = False
+
         self.open_add_modal()
 
     # --- EVENT HANDLERS: HAPUS ASET ---
@@ -1928,6 +2285,8 @@ class AssetState(rx.State):
             if item.get("id_aset") == target_id:
                 self.asset_to_delete = target_id
                 self.asset_to_delete_label = str(item.get("nama_aset", target_id))
+                self.delete_error = ""
+                self.is_deleting = False
                 self.delete_dialog_open = True
                 return
 
@@ -1938,21 +2297,34 @@ class AssetState(rx.State):
 
     @rx.event
     def cancel_delete(self) -> None:
+        if self.is_deleting:
+            return
         if self.delete_dialog_open:
             self.delete_dialog_open = False
         self.asset_to_delete = ""
         self.asset_to_delete_label = ""
+        self.delete_error = ""
 
     @rx.event
     async def execute_delete_asset(self) -> None:
-        if self.asset_to_delete:
+        if self.is_deleting or not self.asset_to_delete:
+            return
+        self.is_deleting = True
+        self.delete_error = ""
+        try:
             await api_client.delete_asset(asset_id=self.asset_to_delete)
             if self.active_asset_id == self.asset_to_delete:
                 self.drawer_open = False
                 self.active_asset_id = ""
             self.selected_ids = [x for x in self.selected_ids if x != self.asset_to_delete]
-        self.cancel_delete()
-        await self.fetch_assets()
+            self.delete_dialog_open = False
+            self.asset_to_delete = ""
+            self.asset_to_delete_label = ""
+            await self.fetch_assets()
+        except Exception as exc:
+            self.delete_error = str(exc) or "Gagal menghapus aset."
+        finally:
+            self.is_deleting = False
 
     # --- COMPUTED VARS & EVENT HANDLERS FASE 2: DETAIL ASET (/assets/[id]) ---
 

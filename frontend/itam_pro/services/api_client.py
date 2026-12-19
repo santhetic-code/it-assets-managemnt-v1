@@ -653,7 +653,15 @@ class APIClient:
             try:
                 err_json = exc.response.json()
                 if isinstance(err_json, dict) and "detail" in err_json:
-                    detail_msg = str(err_json["detail"])
+                    raw_detail = err_json["detail"]
+                    if isinstance(raw_detail, list):
+                        parts = [
+                            str(item.get("msg", item)) if isinstance(item, dict) else str(item)
+                            for item in raw_detail
+                        ]
+                        detail_msg = "; ".join(parts)
+                    else:
+                        detail_msg = str(raw_detail)
             except Exception:
                 pass
             if detail_msg:
@@ -1503,8 +1511,8 @@ class APIClient:
     def check_sn_duplicate_sync(self, sn_pid: str, exclude_id: str = "") -> str | None:
         return find_sn_duplicate(sn_pid=sn_pid, exclude_id=exclude_id)
 
-    def peek_next_id_sync(self, kategori: str) -> str:
-        return peek_next_asset_id(kategori=kategori)
+    def peek_next_id_sync(self, kategori: str, jenis: str = "") -> str:
+        return peek_next_asset_id(kategori=kategori, jenis=jenis)
 
     def get_category_counts_sync(self) -> dict[str, int]:
         return get_mock_category_counts()

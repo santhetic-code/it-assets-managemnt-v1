@@ -2232,6 +2232,8 @@ def ip_vm_page() -> rx.Component:
                 description=f"Apakah Anda yakin ingin menghapus {IPState.entry_to_delete_label}?",
                 on_cancel=IPState.cancel_delete,
                 on_confirm=IPState.execute_delete_entry,
+                error_message=IPState.delete_error,
+                is_loading=IPState.is_deleting,
             ),
             spacing="0",
             style=rx.Style({"gap": Space.S4}),

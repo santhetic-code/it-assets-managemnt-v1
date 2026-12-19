@@ -494,6 +494,8 @@ def assets_view_page() -> rx.Component:
             ),
             on_cancel=AssetState.cancel_delete,
             on_confirm=AssetState.execute_delete_asset,
+            error_message=AssetState.delete_error,
+            is_loading=AssetState.is_deleting,
         ),
         spacing="0",
         style=rx.Style({"gap": Space.S4}),

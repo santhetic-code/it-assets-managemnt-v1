@@ -131,7 +131,9 @@ class IPState(rx.State):
     form_modal_open: bool = False
     form_mode: str = "add"
     form_entry_id: str = ""
+    form_asset_id: str = ""
     form_error: str = ""
+    is_saving: bool = False
     form_ip_address: str = ""
     form_pengguna: str = ""
     form_jenis: str = "Fisik"
@@ -156,6 +158,8 @@ class IPState(rx.State):
     delete_dialog_open: bool = False
     entry_to_delete: str = ""
     entry_to_delete_label: str = ""
+    is_deleting: bool = False
+    delete_error: str = ""
 
     @rx.var(cache=True)
     def fisik_percent(self) -> int:
@@ -936,7 +940,9 @@ class IPState(rx.State):
     def open_add_modal(self) -> None:
         self.form_mode = "add"
         self.form_entry_id = ""
+        self.form_asset_id = ""
         self.form_error = ""
+        self.is_saving = False
         self.form_ip_address = ""
         self.form_pengguna = ""
         self.form_jenis = "VM" if self.active_jenis_tab == "VM" else "Fisik"
@@ -955,7 +961,12 @@ class IPState(rx.State):
     def _populate_form(self, item: dict[str, Any], mode: str) -> None:
         self.form_mode = mode
         self.form_entry_id = str(item.get("id", "")) if mode == "edit" else ""
+        raw_asset_id = str(item.get("asset_id") or item.get("id_aset") or "").strip()
+        self.form_asset_id = (
+            raw_asset_id if (mode == "edit" and raw_asset_id not in ("—", "-")) else ""
+        )
         self.form_error = ""
+        self.is_saving = False
         self.form_ip_address = str(item.get("ip_address", "")) if mode == "edit" else ""
         self.form_pengguna = str(item.get("pengguna") or item.get("nama") or "")
         self.form_jenis = str(item.get("jenis", "Fisik"))
@@ -989,6 +1000,8 @@ class IPState(rx.State):
 
     @rx.event
     def close_form_modal(self) -> None:
+        if self.is_saving:
+            return
         if self.form_modal_open:
             self.form_modal_open = False
         self.form_error = ""
@@ -1052,7 +1065,7 @@ class IPState(rx.State):
         existing_ip = ""
         if self.form_mode == "edit":
             for it in self.items:
-                if str(it.get("id")) == str(self.form_entry_id):
+                if str(it.get("id")) == self.form_entry_id:
                     existing_ip = str(it.get("ip_address", "")).strip()
                     break
         if (self.form_mode != "edit" or ip != existing_ip) and not is_ip_in_registered_subnet(ip):
@@ -1079,7 +1092,7 @@ class IPState(rx.State):
         # A2: Normalisasi keterangan kosong/spasi atau identik fungsi
         ket_clean = ket_raw if has_kendala(ket_raw, fungsi_clean) else ""
 
-        return {
+        payload: dict[str, Any] = {
             "ip_address": ip,
             "nama": pengguna,
             "nama_perangkat": pengguna,
@@ -1095,30 +1108,56 @@ class IPState(rx.State):
             "status": status_val,
             "keterangan": ket_clean,
         }
+        if jenis == "Fisik" and self.form_asset_id:
+            payload["asset_id"] = self.form_asset_id
+            payload["id_aset"] = self.form_asset_id
+        elif jenis == "VM":
+            payload["asset_id"] = ""
+            payload["id_aset"] = None
+        return payload
 
     @rx.event
     async def save_ip_form(self) -> None:
+        if self.is_saving:
+            return
         payload = self._validate_and_build_payload()
         if payload is None:
             return
-        if self.form_mode == "edit":
-            await api_client.update_ip_entry(entry_id=self.form_entry_id, payload=payload)
-        else:
-            await api_client.create_ip_entry(payload=payload)
-        self.form_modal_open = False
-        _invalidate_client_ip_cache()
-        await self.fetch_ip_entries()
-        if self.view_mode == "map":
-            await self.fetch_ip_map()
+        self.is_saving = True
+        self.form_error = ""
+        try:
+            if self.form_mode == "edit":
+                await api_client.update_ip_entry(entry_id=self.form_entry_id, payload=payload)
+            else:
+                await api_client.create_ip_entry(payload=payload)
+            self.form_modal_open = False
+            _invalidate_client_ip_cache()
+            await self.fetch_ip_entries()
+            if self.view_mode == "map":
+                await self.fetch_ip_map()
+        except Exception as exc:
+            self.form_error = str(exc) or "Gagal menyimpan data IP."
+        finally:
+            self.is_saving = False
 
     @rx.event
     async def save_and_add_another(self) -> None:
+        if self.is_saving:
+            return
         payload = self._validate_and_build_payload()
         if payload is None:
             return
-        await api_client.create_ip_entry(payload=payload)
-        _invalidate_client_ip_cache()
-        await self.fetch_ip_entries()
+        self.is_saving = True
+        self.form_error = ""
+        try:
+            await api_client.create_ip_entry(payload=payload)
+            _invalidate_client_ip_cache()
+            await self.fetch_ip_entries()
+        except Exception as exc:
+            self.form_error = str(exc) or "Gagal menyimpan data IP."
+            return
+        finally:
+            self.is_saving = False
         self.open_add_modal()
 
     @rx.event
@@ -1268,7 +1307,7 @@ class IPState(rx.State):
     def confirm_delete_entry(self, row_id: str) -> Any:
         target = row_id or self.active_entry_id
         for item in self.items:
-            if str(item.get("id")) == str(target):
+            if str(item.get("id")) == target:
                 if item.get("jenis") == "Fisik":
                     vms = api_client.get_vms_on_host_sync(
                         str(item.get("asset_id") or item.get("nama") or "")
@@ -1279,32 +1318,48 @@ class IPState(rx.State):
                             "Pindahkan atau hapus VM terlebih dahulu.",
                             position="top-right",
                         )
-                self.entry_to_delete = str(target)
+                self.entry_to_delete = target
                 self.entry_to_delete_label = (
                     f"{item.get('ip_address', '')} · {item.get('pengguna', '')}"
                 )
+                self.delete_error = ""
+                self.is_deleting = False
                 self.delete_dialog_open = True
                 return None
         return None
 
     @rx.event
     def cancel_delete(self) -> None:
+        if self.is_deleting:
+            return
         if self.delete_dialog_open:
             self.delete_dialog_open = False
         self.entry_to_delete = ""
+        self.entry_to_delete_label = ""
+        self.delete_error = ""
 
     @rx.event
     async def execute_delete_entry(self) -> None:
-        if self.entry_to_delete:
+        if self.is_deleting or not self.entry_to_delete:
+            return
+        self.is_deleting = True
+        self.delete_error = ""
+        try:
             await api_client.delete_ip_entry(entry_id=self.entry_to_delete)
             if self.active_entry_id == self.entry_to_delete:
                 self.drawer_open = False
                 self.active_entry_id = ""
-        self.cancel_delete()
-        _invalidate_client_ip_cache()
-        await self.fetch_ip_entries()
-        if self.view_mode == "map":
-            await self.fetch_ip_map()
+            self.delete_dialog_open = False
+            self.entry_to_delete = ""
+            self.entry_to_delete_label = ""
+            _invalidate_client_ip_cache()
+            await self.fetch_ip_entries()
+            if self.view_mode == "map":
+                await self.fetch_ip_map()
+        except Exception as exc:
+            self.delete_error = str(exc) or "Gagal menghapus entri IP."
+        finally:
+            self.is_deleting = False
 
     @rx.event
     def clear_import_file(self) -> None:
