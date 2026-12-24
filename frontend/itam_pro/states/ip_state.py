@@ -21,6 +21,7 @@ from itam_pro.services.mock.ip_mock import (
     has_kendala,
     is_ip_in_registered_subnet,
 )
+from itam_pro.services.validators import normalize_mac_address, validate_mac_address
 from itam_pro.styles.colors import Color
 
 # C2: Cache sisi client (TTL 45 detik) untuk deduplikasi & perpindahan instan Tabel <-> Peta IP
@@ -110,6 +111,7 @@ class IPState(rx.State):
     print_is_loading: bool = False
     print_follow_filter: bool = True
     print_col_ip: bool = True
+    print_col_mac: bool = True
     print_col_pengguna: bool = True
     print_col_jenis: bool = True
     print_col_host: bool = True
@@ -133,8 +135,10 @@ class IPState(rx.State):
     form_entry_id: str = ""
     form_asset_id: str = ""
     form_error: str = ""
+    form_mac_warning: str = ""
     is_saving: bool = False
     form_ip_address: str = ""
+    form_mac_address: str = ""
     form_pengguna: str = ""
     form_jenis: str = "Fisik"
     form_host_asset_id: str = ""
@@ -420,6 +424,7 @@ class IPState(rx.State):
         return [
             {"label": "ID Entri", "value": str(item.get("id", "—"))},
             {"label": "IP Address", "value": str(item.get("ip_address", "—"))},
+            {"label": "MAC Address", "value": str(item.get("mac_address") or "—")},
             {"label": "Pengguna", "value": str(item.get("pengguna") or item.get("nama") or "—")},
             {"label": "Jenis", "value": str(item.get("jenis", "—"))},
             {"label": "Kategori", "value": str(item.get("kategori", "—"))},
@@ -488,6 +493,9 @@ class IPState(rx.State):
         item["is_outside_subnet"] = outside_subnet
         item["keterangan"] = ket_raw if kendala else ""
 
+        mac_clean = str(item.get("mac_address") or "").strip().upper()
+        item["mac_address"] = mac_clean
+        item["mac_display"] = mac_clean or "—"
         item["pengguna"] = str(item.get("pengguna") or item.get("nama") or "—").strip() or "—"
         item["nama"] = str(item.get("nama") or item["pengguna"])
         item["kategori"] = str(item.get("kategori") or "IP Operasional").strip() or "IP Operasional"
@@ -942,8 +950,10 @@ class IPState(rx.State):
         self.form_entry_id = ""
         self.form_asset_id = ""
         self.form_error = ""
+        self.form_mac_warning = ""
         self.is_saving = False
         self.form_ip_address = ""
+        self.form_mac_address = ""
         self.form_pengguna = ""
         self.form_jenis = "VM" if self.active_jenis_tab == "VM" else "Fisik"
         self.form_host_asset_id = (
@@ -968,6 +978,13 @@ class IPState(rx.State):
         self.form_error = ""
         self.is_saving = False
         self.form_ip_address = str(item.get("ip_address", "")) if mode == "edit" else ""
+        self.form_mac_address = (
+            str(item.get("mac_address") or "").strip() if mode == "edit" else ""
+        )
+        self.form_mac_warning = self._check_mac_duplicate_warning(
+            self.form_mac_address,
+            exclude_id=self.form_entry_id if mode == "edit" else "",
+        )
         self.form_pengguna = str(item.get("pengguna") or item.get("nama") or "")
         self.form_jenis = str(item.get("jenis", "Fisik"))
         self.form_host_asset_id = (
@@ -998,6 +1015,30 @@ class IPState(rx.State):
                 self._populate_form(item, mode="add")
                 return
 
+    def _check_mac_duplicate_warning(self, mac_raw: str, exclude_id: str = "") -> str:
+        try:
+            normalized = normalize_mac_address(mac_raw)
+        except ValueError:
+            return ""
+        if not normalized:
+            return ""
+        if api_client.use_mock:
+            return api_client.check_mac_duplicate_sync(normalized, exclude_id=exclude_id)
+        matches: list[str] = []
+        for it in self.items:
+            if exclude_id and str(it.get("id", "")) == exclude_id:
+                continue
+            if str(it.get("mac_address", "")).strip().upper() == normalized:
+                owner = str(it.get("pengguna") or it.get("nama") or it.get("id") or "")
+                ip_val = str(it.get("ip_address", "")).strip()
+                matches.append(f"{owner} ({ip_val})" if ip_val else owner)
+        if not matches:
+            return ""
+        return (
+            f"Peringatan: MAC Address {normalized} sudah digunakan pada "
+            f"{', '.join(matches)}. Data tetap dapat disimpan."
+        )
+
     @rx.event
     def close_form_modal(self) -> None:
         if self.is_saving:
@@ -1005,10 +1046,17 @@ class IPState(rx.State):
         if self.form_modal_open:
             self.form_modal_open = False
         self.form_error = ""
+        self.form_mac_warning = ""
 
     @rx.event
     def set_form_ip_address(self, val: str) -> None:
         self.form_ip_address = val
+
+    @rx.event
+    def set_form_mac_address(self, val: str) -> None:
+        self.form_mac_address = val
+        exclude_id = self.form_entry_id if self.form_mode == "edit" else ""
+        self.form_mac_warning = self._check_mac_duplicate_warning(val, exclude_id=exclude_id)
 
     @rx.event
     def set_form_pengguna(self, val: str) -> None:
@@ -1077,6 +1125,11 @@ class IPState(rx.State):
         if dup_owner and status_val.lower() not in ("nonaktif", "bebas"):
             self.form_error = f"IP sudah dipakai oleh {dup_owner}"
             return None
+        mac_norm, mac_err = validate_mac_address(self.form_mac_address)
+        if mac_err:
+            self.form_error = mac_err
+            return None
+
         if not pengguna:
             self.form_error = "Pengguna wajib diisi."
             return None
@@ -1094,6 +1147,7 @@ class IPState(rx.State):
 
         payload: dict[str, Any] = {
             "ip_address": ip,
+            "mac_address": mac_norm,
             "nama": pengguna,
             "nama_perangkat": pengguna,
             "pengguna": pengguna,
@@ -1117,48 +1171,60 @@ class IPState(rx.State):
         return payload
 
     @rx.event
-    async def save_ip_form(self) -> None:
+    async def save_ip_form(self) -> Any:
         if self.is_saving:
-            return
+            return None
         payload = self._validate_and_build_payload()
         if payload is None:
-            return
+            return None
         self.is_saving = True
         self.form_error = ""
+        warn_msg = ""
         try:
             if self.form_mode == "edit":
-                await api_client.update_ip_entry(entry_id=self.form_entry_id, payload=payload)
+                res = await api_client.update_ip_entry(entry_id=self.form_entry_id, payload=payload)
             else:
-                await api_client.create_ip_entry(payload=payload)
+                res = await api_client.create_ip_entry(payload=payload)
+            warn_msg = str((res or {}).get("mac_warning") or "") or self.form_mac_warning
             self.form_modal_open = False
+            self.form_mac_warning = ""
             _invalidate_client_ip_cache()
             await self.fetch_ip_entries()
             if self.view_mode == "map":
                 await self.fetch_ip_map()
         except Exception as exc:
             self.form_error = str(exc) or "Gagal menyimpan data IP."
+            return None
         finally:
             self.is_saving = False
+        if warn_msg:
+            return rx.toast.warning(warn_msg, position="top-right")
+        return None
 
     @rx.event
-    async def save_and_add_another(self) -> None:
+    async def save_and_add_another(self) -> Any:
         if self.is_saving:
-            return
+            return None
         payload = self._validate_and_build_payload()
         if payload is None:
-            return
+            return None
         self.is_saving = True
         self.form_error = ""
+        warn_msg = ""
         try:
-            await api_client.create_ip_entry(payload=payload)
+            res = await api_client.create_ip_entry(payload=payload)
+            warn_msg = str((res or {}).get("mac_warning") or "") or self.form_mac_warning
             _invalidate_client_ip_cache()
             await self.fetch_ip_entries()
         except Exception as exc:
             self.form_error = str(exc) or "Gagal menyimpan data IP."
-            return
+            return None
         finally:
             self.is_saving = False
         self.open_add_modal()
+        if warn_msg:
+            return rx.toast.warning(warn_msg, position="top-right")
+        return None
 
     @rx.event
     def open_import_modal(self) -> None:
@@ -1425,6 +1491,8 @@ class IPState(rx.State):
         cols: list[tuple[str, str]] = [("no", "No")]
         if self.print_col_ip:
             cols.append(("ip_address", "IP Address"))
+        if self.print_col_mac:
+            cols.append(("mac_address", "MAC Address"))
         if self.print_col_pengguna:
             cols.append(("pengguna", "Pengguna"))
         if self.print_col_jenis:
@@ -1477,6 +1545,9 @@ class IPState(rx.State):
                     tds.append(
                         f"<td class='mono'>{html.escape(str(r.get('ip_address', '—')))}</td>"
                     )
+                elif key == "mac_address":
+                    mac_val = str(r.get("mac_address") or "—").strip() or "—"
+                    tds.append(f"<td class='mono'>{html.escape(mac_val)}</td>")
                 elif key == "jenis":
                     jv = str(r.get("jenis", "Fisik"))
                     cls = "chip-vm" if jv == "VM" else "chip-fisik"

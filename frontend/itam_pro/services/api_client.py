@@ -8,6 +8,7 @@ import asyncio
 import csv
 import io
 import os
+import re
 import textwrap
 import xml.etree.ElementTree as ET
 import zipfile
@@ -41,6 +42,7 @@ from itam_pro.services.mock.ip_mock import (
     create_mock_ip_entry,
     delete_mock_ip_entry,
     find_ip_duplicate_owner,
+    find_mac_duplicate_warning,
     get_mock_ip_map,
     get_vms_on_host,
     has_kendala,
@@ -69,6 +71,7 @@ from itam_pro.services.power_service import (
     remove_server_power_entry,
     save_server_power_entry,
 )
+from itam_pro.services.validators import normalize_mac_address
 
 BACKEND_URL: str = os.getenv("BACKEND_INTERNAL_URL", "http://backend:8001")
 
@@ -224,17 +227,30 @@ def _build_openxml_xlsx(
 
     dv_xml = ""
     if is_template:
-        # Kolom C = Jenis (Fisik,VM), Kolom E = Status (Aktif,Nonaktif)
-        dv_xml = """<dataValidations count="2">
-  <dataValidation type="list" allowBlank="0" showInputMessage="1"
-    showErrorMessage="1" sqref="C2:C500">
+        dv_parts: list[str] = []
+        lower_headers = [h.strip().lower() for h in headers]
+        if "jenis" in lower_headers:
+            jenis_col = _col_letter(lower_headers.index("jenis") + 1)
+            dv_parts.append(
+                f"""  <dataValidation type="list" allowBlank="0" showInputMessage="1"
+    showErrorMessage="1" sqref="{jenis_col}2:{jenis_col}500">
     <formula1>"Fisik,VM"</formula1>
-  </dataValidation>
-  <dataValidation type="list" allowBlank="0" showInputMessage="1"
-    showErrorMessage="1" sqref="E2:E500">
+  </dataValidation>"""
+            )
+        if "status" in lower_headers:
+            status_col = _col_letter(lower_headers.index("status") + 1)
+            dv_parts.append(
+                f"""  <dataValidation type="list" allowBlank="0" showInputMessage="1"
+    showErrorMessage="1" sqref="{status_col}2:{status_col}500">
     <formula1>"Aktif,Nonaktif"</formula1>
-  </dataValidation>
-</dataValidations>"""
+  </dataValidation>"""
+            )
+        if dv_parts:
+            dv_xml = (
+                f'<dataValidations count="{len(dv_parts)}">\n'
+                + "\n".join(dv_parts)
+                + "\n</dataValidations>"
+            )
 
     sheet_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -348,16 +364,17 @@ def _build_a4_landscape_ip_pdf(
     table_w = page_w - 2 * margin_x  # 777.89 pt
 
     all_specs = [
-        ("no", "No", 26.0, 4),
-        ("ip_address", "IP Address", 82.0, 14),
-        ("pengguna", "Pengguna", 112.0, 19),
-        ("jenis", "Jenis", 42.0, 7),
-        ("host", "Host", 72.0, 12),
-        ("kategori", "Kategori", 78.0, 13),
-        ("fungsi", "Fungsi", 122.0, 21),
-        ("os", "OS", 96.0, 16),
-        ("status", "Status", 54.0, 9),
-        ("keterangan", "Keterangan", 93.89, 16),
+        ("no", "No", 22.0, 4),
+        ("ip_address", "IP Address", 72.0, 15),
+        ("mac_address", "MAC Address", 90.0, 18),
+        ("pengguna", "Pengguna", 96.0, 18),
+        ("jenis", "Jenis", 38.0, 7),
+        ("host", "Host", 64.0, 12),
+        ("kategori", "Kategori", 68.0, 13),
+        ("fungsi", "Fungsi", 104.0, 20),
+        ("os", "OS", 80.0, 15),
+        ("status", "Status", 52.0, 9),
+        ("keterangan", "Keterangan", 91.89, 17),
     ]
     if selected_columns:
         allowed = {c.strip().lower() for c in selected_columns} | {"no"}
@@ -375,9 +392,11 @@ def _build_a4_landscape_ip_pdf(
         ket_val = str(r.get("keterangan") or "—").strip() or "—"
         host_val = str(r.get("host_display") or r.get("host_label") or "—").strip()
         pengguna_val = str(r.get("pengguna") or r.get("nama") or "—")
+        mac_val = str(r.get("mac_address") or "—").strip() or "—"
         row_map = {
             "no": str(idx),
             "ip_address": str(r.get("ip_address", "—")),
+            "mac_address": mac_val,
             "pengguna": pengguna_val,
             "jenis": str(r.get("jenis", "Fisik")),
             "host": host_val,
@@ -445,11 +464,15 @@ def _build_a4_landscape_ip_pdf(
         cmds.append("0.059 0.090 0.165 rg")
         cmds.append(f"{margin_x:.2f} {th_top - th_h:.2f} {table_w:.2f} {th_h:.2f} re f")
 
+        header_font_sz = "7.8" if len(col_defs) >= 10 else "8.5"
+        cell_font_sz = "7.5" if len(col_defs) >= 10 else "8.2"
+        cell_pad_x = 4.0 if len(col_defs) >= 10 else 6.0
+
         cmds.append("1 1 1 rg")
         x_pos = margin_x
         for c_title, c_w, _ in col_defs:
             cmds.append(
-                f"BT /F2 8.5 Tf {x_pos + 6:.2f} {th_top - 16.5:.2f} Td "
+                f"BT /F2 {header_font_sz} Tf {x_pos + cell_pad_x:.2f} {th_top - 16.5:.2f} Td "
                 f"({_pdf_escape(c_title)}) Tj ET"
             )
             x_pos += c_w
@@ -488,12 +511,12 @@ def _build_a4_landscape_ip_pdf(
                     )
                 else:
                     cmds.append("0.059 0.090 0.165 rg")
-                    font_ref = "/F2" if c_i in (1, 2) else "/F1"
+                    font_ref = "/F2" if col_keys[c_i] in ("ip_address", "pengguna") else "/F1"
                     for l_idx, line_str in enumerate(lines):
                         line_y = y_top - 13.0 - (l_idx * 10.5)
                         cmds.append(
-                            f"BT {font_ref} 8.2 Tf {x_pos + 6:.2f} {line_y:.2f} Td "
-                            f"({_pdf_escape(line_str)}) Tj ET"
+                            f"BT {font_ref} {cell_font_sz} Tf {x_pos + cell_pad_x:.2f} "
+                            f"{line_y:.2f} Td ({_pdf_escape(line_str)}) Tj ET"
                         )
                 x_pos += c_w
             y_top = y_bot
@@ -1605,6 +1628,9 @@ class APIClient:
     def check_ip_duplicate_sync(self, ip_address: str, exclude_id: str = "") -> str | None:
         return find_ip_duplicate_owner(ip_address=ip_address, exclude_id=exclude_id)
 
+    def check_mac_duplicate_sync(self, mac_address: str, exclude_id: str = "") -> str:
+        return find_mac_duplicate_warning(mac_address=mac_address, exclude_id=exclude_id)
+
     def validate_ipv4_sync(self, ip_address: str) -> bool:
         return is_valid_ipv4(ip_str=ip_address)
 
@@ -1676,7 +1702,12 @@ class APIClient:
                             "",
                         )
                         if target_id:
-                            update_mock_ip_entry(target_id, r)
+                            upd_row = (
+                                {k: v for k, v in r.items() if k != "mac_address"}
+                                if r.get("has_mac_column") is False
+                                else r
+                            )
+                            update_mock_ip_entry(target_id, upd_row)
                             updated_cnt += 1
                     else:
                         skipped_cnt += 1
@@ -1711,9 +1742,10 @@ class APIClient:
         return res if isinstance(res, dict) else {}
 
     async def get_ip_import_template_bytes(self) -> bytes:
-        """Buat file template .xlsx standar murni teks (tanpa dropdown)."""
+        """Buat file template .xlsx resmi 10 kolom (seragam frontend & backend)."""
         headers = [
             "IP Address",
+            "MAC Address",
             "Pengguna",
             "Jenis",
             "Host",
@@ -1725,17 +1757,18 @@ class APIClient:
         ]
         sample_row = [
             "192.168.1.30",
-            "Nama pengguna / VM",
+            "AA:BB:CC:DD:EE:FF",
+            "PC CS RETAIL",
             "Fisik",
             "",
             "IP Operasional",
-            "Fungsi utama",
-            "Windows 11",
+            "Workstation Operasional",
+            "Windows 11 Pro",
             "Aktif",
             "",
         ]
-        widths = [18, 24, 12, 18, 16, 24, 16, 12, 34]
-        return _build_openxml_xlsx(headers, [sample_row], widths, is_template=False)
+        widths = [18, 20, 26, 12, 18, 16, 30, 22, 12, 34]
+        return _build_openxml_xlsx(headers, [sample_row], widths, is_template=True)
 
     async def preview_ip_import_bytes(
         self,
@@ -1801,6 +1834,66 @@ class APIClient:
         if len(raw_rows) > 1001:
             raw_rows = raw_rows[:1001]
 
+        header_aliases: dict[str, set[str]] = {
+            "ip_address": {"ip address", "ip", "ip_address", "alamat ip"},
+            "mac_address": {"mac address", "mac", "mac_address", "alamat mac"},
+            "pengguna": {
+                "pengguna",
+                "nama server/vm",
+                "nama server / vm",
+                "nama perangkat",
+                "nama_perangkat",
+                "nama",
+                "hostname",
+            },
+            "jenis": {"jenis", "tipe"},
+            "host": {
+                "host",
+                "host server",
+                "host server fisik",
+                "host_server",
+                "id_aset_host",
+                "host_asset_id",
+            },
+            "kategori": {"kategori"},
+            "fungsi": {"fungsi", "fungsi sistem", "port_servis"},
+            "os": {"os", "operating system", "sistem operasi"},
+            "status": {"status"},
+            "keterangan": {"keterangan", "catatan", "kendala"},
+        }
+        header_map: dict[str, int] = {}
+        for col_idx, raw_hdr in enumerate(raw_rows[0]):
+            norm_hdr = re.sub(
+                r"\s+", " ", (raw_hdr or "").replace("\ufeff", "").strip().lower()
+            )
+            if not norm_hdr:
+                continue
+            for field_key, aliases in header_aliases.items():
+                if norm_hdr in aliases and field_key not in header_map:
+                    header_map[field_key] = col_idx
+                    break
+
+        if "ip_address" not in header_map:
+            return {
+                "valid_rows": [],
+                "errors": [
+                    {
+                        "row": 1,
+                        "ip_address": "—",
+                        "nama": "—",
+                        "reason": "Header kolom 'IP Address' tidak ditemukan di baris pertama",
+                    }
+                ],
+                "total_rows": 1,
+            }
+        has_mac_column = "mac_address" in header_map
+
+        def _get_col(row_vals: list[str], field_key: str) -> str:
+            c_idx = header_map.get(field_key)
+            if c_idx is None or c_idx >= len(row_vals):
+                return ""
+            return (row_vals[c_idx] or "").strip()
+
         seen_in_file: set[str] = set()
         valid_rows: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
@@ -1809,33 +1902,18 @@ class APIClient:
         }
 
         for idx, cols in enumerate(raw_rows[1:], start=2):
-            padded = [*cols, "", "", "", "", "", "", "", "", ""][:9]
-            if len(cols) == 8:
-                (
-                    ip_val,
-                    pengguna_val,
-                    jenis_val,
-                    host_val,
-                    status_val,
-                    fungsi_val,
-                    os_val,
-                    ket_val,
-                ) = [x.strip() for x in padded[:8]]
-                kat_val = "IP VM" if jenis_val.upper() == "VM" else "IP Operasional"
-            else:
-                (
-                    ip_val,
-                    pengguna_val,
-                    jenis_val,
-                    host_val,
-                    kat_val,
-                    fungsi_val,
-                    os_val,
-                    status_val,
-                    ket_val,
-                ) = [x.strip() for x in padded]
+            ip_val = _get_col(cols, "ip_address")
+            mac_raw = _get_col(cols, "mac_address")
+            pengguna_val = _get_col(cols, "pengguna")
+            jenis_val = _get_col(cols, "jenis")
+            host_val = _get_col(cols, "host")
+            kat_val = _get_col(cols, "kategori")
+            fungsi_val = _get_col(cols, "fungsi")
+            os_val = _get_col(cols, "os")
+            status_val = _get_col(cols, "status")
+            ket_val = _get_col(cols, "keterangan")
 
-            if not any([ip_val, pengguna_val, jenis_val]):
+            if not any([ip_val, mac_raw, pengguna_val, jenis_val]):
                 continue
 
             if not ip_val:
@@ -1865,6 +1943,18 @@ class APIClient:
                         "ip_address": ip_val,
                         "nama": pengguna_val or "—",
                         "reason": "IP di luar subnet terdaftar (192.168.1.0/24)",
+                    }
+                )
+                continue
+            try:
+                mac_norm = normalize_mac_address(mac_raw)
+            except ValueError as exc:
+                errors.append(
+                    {
+                        "row": idx,
+                        "ip_address": ip_val,
+                        "nama": pengguna_val or "—",
+                        "reason": str(exc),
                     }
                 )
                 continue
@@ -1905,6 +1995,22 @@ class APIClient:
                 )
                 continue
 
+            status_norm = (
+                "Aktif"
+                if status_val.lower() in ("aktif", "")
+                else ("Nonaktif" if status_val.lower() == "nonaktif" else "")
+            )
+            if not status_norm:
+                errors.append(
+                    {
+                        "row": idx,
+                        "ip_address": ip_val,
+                        "nama": pengguna_val,
+                        "reason": "Status harus Aktif atau Nonaktif",
+                    }
+                )
+                continue
+
             host_clean = host_val.split(" ")[0].strip().upper() if jenis_norm == "VM" else ""
             if jenis_norm == "VM" and not host_clean:
                 errors.append(
@@ -1933,6 +2039,8 @@ class APIClient:
                 {
                     "row": idx,
                     "ip_address": ip_val,
+                    "mac_address": mac_norm,
+                    "has_mac_column": has_mac_column,
                     "nama": pengguna_val,
                     "nama_perangkat": pengguna_val,
                     "pengguna": pengguna_val,
@@ -1942,7 +2050,7 @@ class APIClient:
                     "host_asset_id": host_clean,
                     "id_aset_host": host_clean or None,
                     "kategori": kat_val or ("IP VM" if jenis_norm == "VM" else "IP Operasional"),
-                    "status": status_val or "Aktif",
+                    "status": status_norm,
                     "fungsi": fungsi_val,
                     "os": os_val,
                     "keterangan": ket_clean,
@@ -1983,6 +2091,7 @@ class APIClient:
         headers = [
             "No",
             "IP Address",
+            "MAC Address",
             "Pengguna",
             "Jenis",
             "Host",
@@ -1994,10 +2103,12 @@ class APIClient:
         ]
         data_rows: list[list[str]] = []
         for i, r in enumerate(rows, 1):
+            mac_val = str(r.get("mac_address") or "—").strip() or "—"
             data_rows.append(
                 [
                     str(i),
                     str(r.get("ip_address", "")),
+                    mac_val,
                     _clean(r.get("pengguna") or r.get("nama") or ""),
                     _clean(r.get("jenis", "Fisik")),
                     _clean(r.get("host_display", "—")),
@@ -2011,7 +2122,7 @@ class APIClient:
         return _build_openxml_xlsx(
             headers,
             data_rows,
-            [6, 18, 24, 10, 18, 16, 24, 18, 12, 34],
+            [6, 18, 20, 24, 10, 18, 16, 24, 18, 12, 34],
             is_template=False,
         )
 
@@ -2042,7 +2153,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "pembelian",
             "page": page,
-            "page_size": min(max(1, int(page_size)), 100),
+            "page_size": min(max(1, page_size), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2081,7 +2192,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "invoice",
             "page": page,
-            "page_size": min(max(1, int(page_size)), 100),
+            "page_size": min(max(1, page_size), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2098,7 +2209,7 @@ class APIClient:
         params: dict[str, Any] = {
             "tab": "tagihan berulang",
             "page": page,
-            "page_size": min(max(1, int(page_size)), 100),
+            "page_size": min(max(1, page_size), 100),
             **filters,
         }
         res = await self.request("GET", "/api/v1/purchases", params=params)
@@ -2507,7 +2618,7 @@ class APIClient:
             return query_audit_logs(clean_filters, page=page, page_size=page_size)
         params: dict[str, Any] = {
             "page": page,
-            "page_size": min(max(1, int(page_size)), 100),
+            "page_size": min(max(1, page_size), 100),
             **clean_filters,
         }
         try:
