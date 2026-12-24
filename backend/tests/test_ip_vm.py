@@ -379,3 +379,159 @@ def test_kendala_helper_host_options_map_and_print(client: TestClient, session: 
     print_res = client.get("/api/v1/ip-allocations/print-data", headers=headers)
     assert print_res.status_code == 200
     assert print_res.json()["total"] == 1
+
+
+def test_mac_address_validation_normalization_duplicate_warning_and_clear(
+    client: TestClient, session: Session
+) -> None:
+    headers = _auth_headers(session, "admin_mac", UserRole.ADMINISTRATOR)
+
+    # 1. Simpan tanpa MAC berhasil
+    no_mac = client.post(
+        "/api/v1/ip-allocations",
+        headers=headers,
+        json={"ip_address": "192.168.1.81", "pengguna": "PC Tanpa MAC"},
+    )
+    assert no_mac.status_code == 201
+    assert no_mac.json()["mac_address"] == ""
+    assert no_mac.json()["mac_warning"] == ""
+
+    # 2. Normalisasi berbagai format valid ke huruf besar dengan ':'
+    formats = [
+        ("192.168.1.82", "aa-bb-cc-dd-ee-ff", "AA:BB:CC:DD:EE:FF"),
+        ("192.168.1.83", "aabb.ccdd.ee01", "AA:BB:CC:DD:EE:01"),
+        ("192.168.1.84", "aabbccddeeff", "AA:BB:CC:DD:EE:FF"),
+    ]
+    created_ids: list[int] = []
+    for ip_addr, raw_mac, expected_mac in formats:
+        res = client.post(
+            "/api/v1/ip-allocations",
+            headers=headers,
+            json={"ip_address": ip_addr, "pengguna": f"Host {ip_addr}", "mac_address": raw_mac},
+        )
+        assert res.status_code == 201
+        body = res.json()
+        assert body["mac_address"] == expected_mac
+        created_ids.append(body["id"])
+
+    # Entri ketiga memakai MAC sama dengan entri pertama -> peringatan muncul, tetap tersimpan
+    dup_detail = client.get(f"/api/v1/ip-allocations/{created_ids[2]}", headers=headers)
+    assert dup_detail.status_code == 200
+    assert dup_detail.json()["duplicate_mac"] is True
+    assert "AA:BB:CC:DD:EE:FF" in dup_detail.json()["mac_warning"]
+
+    # 3. Format tidak valid ditolak 422
+    bad_mac = client.post(
+        "/api/v1/ip-allocations",
+        headers=headers,
+        json={"ip_address": "192.168.1.85", "pengguna": "PC MAC Salah", "mac_address": "12345"},
+    )
+    assert bad_mac.status_code == 422
+
+    # 4. Pencarian cocok dengan atau tanpa pemisah
+    for q in ("aa:bb:cc:dd:ee:01", "AA-BB-CC-DD-EE-01", "aabb.ccdd.ee01", "aabbccdde01"[:10]):
+        search_q = "aabbccddee01" if q == "aabbccdde01"[:10] else q
+        s_res = client.get(f"/api/v1/ip-allocations?search={search_q}", headers=headers)
+        assert s_res.status_code == 200
+        ips_found = [it["ip_address"] for it in s_res.json()["items"]]
+        assert "192.168.1.83" in ips_found
+
+    # 5. Mengosongkan field saat edit menghapus MAC
+    clear_res = client.put(
+        f"/api/v1/ip-allocations/{created_ids[1]}",
+        headers=headers,
+        json={"mac_address": ""},
+    )
+    assert clear_res.status_code == 200
+    assert clear_res.json()["mac_address"] == ""
+
+
+def test_mac_import_by_header_name_old_new_template_and_exports(
+    client: TestClient, session: Session
+) -> None:
+    from app.core.ip_export import read_xlsx_rows
+
+    headers = _auth_headers(session, "admin_mac_imp", UserRole.ADMINISTRATOR)
+
+    # 1. Template resmi memiliki 10 kolom termasuk MAC Address
+    tpl_res = client.get("/api/v1/ip-allocations/import-template", headers=headers)
+    assert tpl_res.status_code == 200
+    tpl_rows = read_xlsx_rows(tpl_res.content)
+    assert tpl_rows[0][:10] == [
+        "IP Address",
+        "MAC Address",
+        "Pengguna",
+        "Jenis",
+        "Host",
+        "Kategori",
+        "Fungsi",
+        "OS",
+        "Status",
+        "Keterangan",
+    ]
+
+    # 2. Impor file baru dengan urutan kolom diacak + 1 baris MAC invalid
+    csv_new = (
+        "Pengguna,MAC Address,IP Address,Jenis,Status,Kategori\n"
+        "PC Gudang,aa-bb-cc-11-22-33,192.168.1.91,Fisik,Aktif,IP Operasional\n"
+        "PC MAC Invalid,12345,192.168.1.92,Fisik,Aktif,IP Operasional\n"
+    )
+    prev_new = client.post(
+        "/api/v1/ip-allocations/import-preview",
+        headers=headers,
+        files={"file": ("new_mac.csv", io.BytesIO(csv_new.encode("utf-8")), "text/csv")},
+    )
+    assert prev_new.status_code == 200
+    body_new = prev_new.json()
+    assert body_new["valid_count"] == 1
+    assert body_new["error_count"] == 1
+    assert body_new["valid_rows"][0]["mac_address"] == "AA:BB:CC:11:22:33"
+
+    commit_new = client.post(
+        "/api/v1/ip-allocations/import-commit",
+        headers=headers,
+        json={"import_id": body_new["import_id"], "duplicate_mode": "skip"},
+    )
+    assert commit_new.status_code == 200
+    assert commit_new.json()["imported_count"] == 1
+
+    # 3. Impor file template lama 9 kolom tanpa MAC tetap berhasil
+    csv_old9 = (
+        "IP Address,Pengguna,Jenis,Host,Kategori,Fungsi,OS,Status,Keterangan\n"
+        "192.168.1.93,PC Template Lama 9,Fisik,,IP Operasional,Admin,Windows 10,Aktif,\n"
+    )
+    prev_old9 = client.post(
+        "/api/v1/ip-allocations/import-preview",
+        headers=headers,
+        files={"file": ("old9.csv", io.BytesIO(csv_old9.encode("utf-8")), "text/csv")},
+    )
+    assert prev_old9.status_code == 200
+    assert prev_old9.json()["valid_count"] == 1
+    assert prev_old9.json()["valid_rows"][0]["mac_address"] == ""
+
+    commit_old9 = client.post(
+        "/api/v1/ip-allocations/import-commit",
+        headers=headers,
+        json={"import_id": prev_old9.json()["import_id"], "duplicate_mode": "skip"},
+    )
+    assert commit_old9.status_code == 200
+    assert commit_old9.json()["imported_count"] == 1
+
+    # 4. Ekspor Excel & PDF menyertakan kolom MAC Address
+    exp_xlsx = client.get("/api/v1/ip-allocations/export?format=xlsx", headers=headers)
+    assert exp_xlsx.status_code == 200
+    xlsx_rows = read_xlsx_rows(exp_xlsx.content)
+    assert "MAC Address" in xlsx_rows[0]
+    mac_idx = xlsx_rows[0].index("MAC Address")
+    exported_macs = [row[mac_idx] for row in xlsx_rows[1:]]
+    assert "AA:BB:CC:11:22:33" in exported_macs
+    assert "—" in exported_macs
+
+    exp_pdf = client.get(
+        "/api/v1/ip-allocations/export?format=pdf&columns=ip_address,mac_address,pengguna",
+        headers=headers,
+    )
+    assert exp_pdf.status_code == 200
+    assert exp_pdf.content.startswith(b"%PDF-1.4")
+    assert b"MAC Address" in exp_pdf.content
+    assert b"AA:BB:CC:11:22:33" in exp_pdf.content

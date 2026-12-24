@@ -3,6 +3,7 @@
 import csv
 import io
 import logging
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -33,6 +34,7 @@ from app.schemas.ip_allocation import (
     has_kendala,
     is_ip_in_subnets,
     normalize_keterangan,
+    normalize_mac_address,
     parse_and_validate_ipv4,
 )
 
@@ -123,6 +125,106 @@ def _check_ip_conflict(
                 f"Konflik IP: alamat {ip_address} sudah digunakan oleh '{existing.nama_perangkat}'"
             ),
         )
+
+
+def _find_mac_duplicate_warning(
+    session: Session,
+    mac_address: str,
+    exclude_id: int | None = None,
+) -> str:
+    """Pesan peringatan jika MAC Address sudah dipakai entri lain (tetap boleh disimpan)."""
+    clean_mac = (mac_address or "").strip().upper()
+    if not clean_mac:
+        return ""
+    stmt = select(IPAllocation).where(func.upper(IPAllocation.mac_address) == clean_mac)
+    if exclude_id is not None:
+        stmt = stmt.where(IPAllocation.id != exclude_id)
+    others = session.exec(stmt).all()
+    if not others:
+        return ""
+    owners = ", ".join(f"{o.pengguna or o.nama_perangkat} ({o.ip_address})" for o in others[:3])
+    return (
+        f"Peringatan: MAC Address {clean_mac} sudah digunakan pada {owners}. "
+        "Data tetap disimpan."
+    )
+
+
+def _get_duplicate_macs(session: Session) -> set[str]:
+    """Mengembalikan himpunan MAC Address yang dipakai lebih dari satu entri."""
+    stmt = (
+        select(func.upper(IPAllocation.mac_address))
+        .where(col(IPAllocation.mac_address) != "")
+        .group_by(func.upper(IPAllocation.mac_address))
+        .having(func.count(col(IPAllocation.id)) > 1)
+    )
+    return {m for m in session.exec(stmt).all() if m}
+
+
+def _mac_search_clause(keyword: str) -> Any | None:
+    """Kondisi SQL pencarian MAC Address dengan atau tanpa pemisah (':', '-', '.')."""
+    kw_lower = (keyword or "").strip().lower()
+    if not kw_lower:
+        return None
+    if not re.fullmatch(r"[0-9a-f:\-\.]+", kw_lower):
+        return None
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){2,3}", kw_lower):
+        return None
+    norm_hex = re.sub(r"[:\-\.]", "", kw_lower)
+    if not norm_hex:
+        return None
+    stripped_col = func.replace(
+        func.replace(
+            func.replace(func.lower(col(IPAllocation.mac_address)), ":", ""),
+            "-",
+            "",
+        ),
+        ".",
+        "",
+    )
+    return stripped_col.like(f"%{norm_hex}%")
+
+
+_IP_IMPORT_HEADER_ALIASES: dict[str, set[str]] = {
+    "ip_address": {"ip address", "ip", "ip_address", "alamat ip"},
+    "mac_address": {"mac address", "mac", "mac_address", "alamat mac"},
+    "pengguna": {
+        "pengguna",
+        "nama server/vm",
+        "nama server / vm",
+        "nama perangkat",
+        "nama_perangkat",
+        "nama",
+        "hostname",
+    },
+    "jenis": {"jenis", "tipe"},
+    "host": {
+        "host",
+        "host server",
+        "host server fisik",
+        "host_server",
+        "id_aset_host",
+        "host_asset_id",
+    },
+    "kategori": {"kategori"},
+    "fungsi": {"fungsi", "fungsi sistem", "port_servis"},
+    "os": {"os", "operating system", "sistem operasi"},
+    "status": {"status"},
+    "keterangan": {"keterangan", "catatan", "kendala"},
+}
+
+
+def _map_import_headers(header_row: list[str]) -> dict[str, int]:
+    """Petakan nama header (case-insensitive) ke indeks kolom 0-based."""
+    mapped: dict[str, int] = {}
+    for idx, raw_name in enumerate(header_row):
+        norm = re.sub(r"\s+", " ", (raw_name or "").replace("\ufeff", "").strip().lower())
+        if not norm:
+            continue
+        for field_key, aliases in _IP_IMPORT_HEADER_ALIASES.items():
+            if norm in aliases and field_key not in mapped:
+                mapped[field_key] = idx
+                break
+    return mapped
 
 
 def _validate_and_resolve_host(
@@ -479,21 +581,24 @@ def list_ip_allocations(
     keyword = (search or q or "").strip()
     if keyword:
         pattern = f"%{keyword}%"
-        stmt = stmt.where(
-            or_(
-                col(IPAllocation.ip_address).ilike(pattern),
-                col(IPAllocation.nama_perangkat).ilike(pattern),
-                col(IPAllocation.pengguna).ilike(pattern),
-                col(IPAllocation.kategori).ilike(pattern),
-                col(IPAllocation.os).ilike(pattern),
-                col(IPAllocation.hostname).ilike(pattern),
-                col(IPAllocation.host_name).ilike(pattern),
-                col(IPAllocation.id_aset).ilike(pattern),
-                col(IPAllocation.id_aset_host).ilike(pattern),
-                col(IPAllocation.port_servis).ilike(pattern),
-                col(IPAllocation.keterangan).ilike(pattern),
-            )
-        )
+        search_clauses: list[Any] = [
+            col(IPAllocation.ip_address).ilike(pattern),
+            col(IPAllocation.mac_address).ilike(pattern),
+            col(IPAllocation.nama_perangkat).ilike(pattern),
+            col(IPAllocation.pengguna).ilike(pattern),
+            col(IPAllocation.kategori).ilike(pattern),
+            col(IPAllocation.os).ilike(pattern),
+            col(IPAllocation.hostname).ilike(pattern),
+            col(IPAllocation.host_name).ilike(pattern),
+            col(IPAllocation.id_aset).ilike(pattern),
+            col(IPAllocation.id_aset_host).ilike(pattern),
+            col(IPAllocation.port_servis).ilike(pattern),
+            col(IPAllocation.keterangan).ilike(pattern),
+        ]
+        mac_clause = _mac_search_clause(keyword)
+        if mac_clause is not None:
+            search_clauses.append(mac_clause)
+        stmt = stmt.where(or_(*search_clauses))
 
     if kategori and kategori.strip().lower() not in ("semua", "all", ""):
         stmt = stmt.where(func.lower(IPAllocation.kategori) == kategori.strip().lower())
@@ -601,6 +706,7 @@ def list_ip_allocations(
     )
 
     page_rows = session.exec(stmt.offset(page_params.offset).limit(page_params.page_size)).all()
+    duplicate_macs = _get_duplicate_macs(session)
 
     items = [
         IPAllocationPublic.from_model(
@@ -608,6 +714,7 @@ def list_ip_allocations(
             is_orphan=(r.id in orphan_ids),
             is_conflict=(r.ip_address in conflict_ips or r.status.lower() == "konflik"),
             allowed_subnets=allowed_cidrs,
+            duplicate_mac=(bool(r.mac_address) and r.mac_address.upper() in duplicate_macs),
         )
         for r in page_rows
     ]
@@ -743,6 +850,7 @@ def get_ip_map(
                     "entry_id": alloc.id,
                     "octet": octet,
                     "ip_address": ip_str,
+                    "mac_address": alloc.mac_address or "",
                     "status": "konflik" if is_conf else cell_status,
                     "jenis": "VM" if alloc.is_vm else "Fisik",
                     "is_reserved": False,
@@ -830,28 +938,32 @@ def get_ip_map(
 
 @router.get("/import-template")
 def get_ip_import_template(_: CurrentUserDep) -> Response:
-    """Unduh file template Excel (.xlsx) resmi untuk impor alokasi IP & VM."""
+    """Unduh file template Excel (.xlsx) resmi untuk impor alokasi IP & VM (10 kolom seragam)."""
     headers = [
         "IP Address",
-        "Nama Server/VM",
+        "MAC Address",
+        "Pengguna",
         "Jenis",
-        "Host Server",
-        "Status",
+        "Host",
+        "Kategori",
         "Fungsi",
         "OS",
+        "Status",
         "Keterangan",
     ]
     sample_row = [
         "192.168.1.30",
+        "AA:BB:CC:DD:EE:FF",
         "PC CS RETAIL",
         "Fisik",
         "",
-        "Aktif",
+        "IP Operasional",
         "Workstation Operasional",
         "Windows 11 Pro",
+        "Aktif",
         "",
     ]
-    widths = [18, 26, 12, 18, 14, 32, 24, 34]
+    widths = [18, 20, 26, 12, 18, 16, 30, 22, 12, 34]
     xlsx_bytes = build_openxml_xlsx(headers, [sample_row], widths, is_template=True)
     return Response(
         content=xlsx_bytes,
@@ -930,16 +1042,46 @@ async def preview_ip_import(
         ).all()
     }
 
+    header_map = _map_import_headers(raw_rows[0])
+    if "ip_address" not in header_map:
+        return {
+            "import_id": "",
+            "valid_count": 0,
+            "error_count": 1,
+            "valid_rows": [],
+            "errors": [
+                {
+                    "row_number": 1,
+                    "ip_address": "—",
+                    "reason": "Header kolom 'IP Address' tidak ditemukan di baris pertama",
+                }
+            ],
+            "error_report_csv": "",
+        }
+    has_mac_column = "mac_address" in header_map
+
+    def _cell(cols_row: list[str], field_key: str) -> str:
+        col_i = header_map.get(field_key)
+        if col_i is None or col_i >= len(cols_row):
+            return ""
+        return (cols_row[col_i] or "").strip()
+
     seen_in_file: set[str] = set()
     valid_rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
 
     for idx, cols in enumerate(raw_rows[1:], start=2):
-        padded = [*cols, "", "", "", "", "", "", "", ""][:8]
-        ip_val, nama_val, jenis_val, host_val, status_val, fungsi_val, os_val, ket_val = [
-            x.strip() for x in padded
-        ]
-        if not any([ip_val, nama_val, jenis_val]):
+        ip_val = _cell(cols, "ip_address")
+        mac_raw = _cell(cols, "mac_address")
+        nama_val = _cell(cols, "pengguna")
+        jenis_val = _cell(cols, "jenis")
+        host_val = _cell(cols, "host")
+        kat_val = _cell(cols, "kategori")
+        status_val = _cell(cols, "status")
+        fungsi_val = _cell(cols, "fungsi")
+        os_val = _cell(cols, "os")
+        ket_val = _cell(cols, "keterangan")
+        if not any([ip_val, mac_raw, nama_val, jenis_val]):
             continue
 
         if not ip_val:
@@ -962,6 +1104,12 @@ async def preview_ip_import(
             )
             continue
 
+        try:
+            mac_norm = normalize_mac_address(mac_raw)
+        except ValueError as exc:
+            errors.append({"row_number": idx, "ip_address": canonical_ip, "reason": str(exc)})
+            continue
+
         if canonical_ip in seen_in_file:
             errors.append(
                 {
@@ -976,12 +1124,18 @@ async def preview_ip_import(
 
         if not nama_val:
             errors.append(
-                {"row_number": idx, "ip_address": canonical_ip, "reason": "Nama Server/VM kosong"}
+                {
+                    "row_number": idx,
+                    "ip_address": canonical_ip,
+                    "reason": "Pengguna / Nama Server kosong",
+                }
             )
             continue
 
         jenis_norm = (
-            "VM" if jenis_val.upper() == "VM" else ("Fisik" if jenis_val.lower() == "fisik" else "")
+            "VM"
+            if jenis_val.upper() == "VM"
+            else ("Fisik" if jenis_val.lower() in ("fisik", "") else "")
         )
         if not jenis_norm:
             errors.append(
@@ -1049,15 +1203,20 @@ async def preview_ip_import(
         parts = canonical_ip.split(".")
         subnet_24 = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
         ket_norm = normalize_keterangan(ket_val, fungsi_val)
+        kategori_norm = kat_val or ("IP VM" if jenis_norm == "VM" else "IP Operasional")
         valid_rows.append(
             {
                 "ip_address": canonical_ip,
                 "ip_int": ip_int,
+                "mac_address": mac_norm,
+                "has_mac_column": has_mac_column,
                 "subnet": subnet_24,
                 "gateway": "",
                 "nama_perangkat": nama_val,
+                "pengguna": nama_val,
                 "hostname": nama_val,
                 "tipe": jenis_norm,
+                "kategori": kategori_norm,
                 "status": status_norm,
                 "is_vm": (jenis_norm == "VM"),
                 "id_aset_host": host_id_clean or None,
@@ -1139,6 +1298,9 @@ def commit_ip_import(
             if not nama_val:
                 raise ValueError(f"Nama perangkat/pengguna kosong untuk IP {canonical_ip}")
 
+            has_mac_col = bool(item.get("has_mac_column", "mac_address" in item))
+            mac_norm = normalize_mac_address(item.get("mac_address")) if has_mac_col else ""
+
             fungsi_val = str(item.get("fungsi") or item.get("port_servis") or "").strip()[:120]
             ket_norm = normalize_keterangan(item.get("keterangan"), fungsi_val)
             parts = canonical_ip.split(".")
@@ -1154,6 +1316,8 @@ def commit_ip_import(
                 if duplicate_mode == "update":
                     existing.ip_address = canonical_ip
                     existing.ip_int = computed_ip_int
+                    if has_mac_col:
+                        existing.mac_address = mac_norm
                     existing.subnet = subnet_cidr
                     existing.nama_perangkat = nama_val
                     existing.hostname = str(item.get("hostname") or nama_val).strip()
@@ -1200,7 +1364,7 @@ def commit_ip_import(
                     ram=str(item.get("ram") or ""),
                     storage=str(item.get("storage") or ""),
                     port_servis=fungsi_val,
-                    mac_address=str(item.get("mac_address") or ""),
+                    mac_address=mac_norm,
                     pengguna=str(item.get("pengguna") or nama_val).strip(),
                     kategori=str(
                         item.get("kategori", "IP VM" if is_vm_flag else "IP Operasional")
@@ -1311,19 +1475,23 @@ def _query_filtered_export_items(
             stmt = stmt.where(func.lower(IPAllocation.subnet) == subnet.lower())
 
     if search and search.strip():
-        term = f"%{search.strip().lower()}%"
-        stmt = stmt.where(
-            or_(
-                func.lower(IPAllocation.ip_address).like(term),
-                func.lower(IPAllocation.nama_perangkat).like(term),
-                func.lower(IPAllocation.pengguna).like(term),
-                func.lower(IPAllocation.hostname).like(term),
-                func.lower(IPAllocation.host_name).like(term),
-                func.lower(IPAllocation.os).like(term),
-                func.lower(IPAllocation.port_servis).like(term),
-                func.lower(col(IPAllocation.keterangan)).like(term),
-            )
-        )
+        clean_search = search.strip()
+        term = f"%{clean_search.lower()}%"
+        export_clauses: list[Any] = [
+            func.lower(IPAllocation.ip_address).like(term),
+            func.lower(IPAllocation.mac_address).like(term),
+            func.lower(IPAllocation.nama_perangkat).like(term),
+            func.lower(IPAllocation.pengguna).like(term),
+            func.lower(IPAllocation.hostname).like(term),
+            func.lower(IPAllocation.host_name).like(term),
+            func.lower(IPAllocation.os).like(term),
+            func.lower(IPAllocation.port_servis).like(term),
+            func.lower(col(IPAllocation.keterangan)).like(term),
+        ]
+        mac_clause = _mac_search_clause(clean_search)
+        if mac_clause is not None:
+            export_clauses.append(mac_clause)
+        stmt = stmt.where(or_(*export_clauses))
 
     stmt = stmt.order_by(col(IPAllocation.ip_int).asc(), col(IPAllocation.id).asc())
     rows = session.exec(stmt).all()
@@ -1357,10 +1525,14 @@ def _query_filtered_export_items(
         items.append(
             {
                 "ip_address": r.ip_address,
+                "mac_address": r.mac_address or "—",
                 "nama": _sanitize_formula(r.pengguna or r.nama_perangkat),
                 "pengguna": _sanitize_formula(r.pengguna or r.nama_perangkat),
                 "jenis": "VM" if r.is_vm else "Fisik",
                 "host_display": _sanitize_formula(host_disp),
+                "kategori": _sanitize_formula(
+                    r.kategori or ("IP VM" if r.is_vm else "IP Operasional")
+                ),
                 "fungsi": _sanitize_formula(fungsi_val),
                 "os": _sanitize_formula(r.os or "—"),
                 "status": "Konflik" if is_conf else r.status,
@@ -1538,9 +1710,11 @@ def export_ip_allocations(
     headers = [
         "No",
         "IP Address",
-        "Nama Server/VM",
+        "MAC Address",
+        "Pengguna",
         "Jenis",
         "Host",
+        "Kategori",
         "Fungsi",
         "OS",
         "Status",
@@ -1550,9 +1724,11 @@ def export_ip_allocations(
         [
             str(i),
             it["ip_address"],
-            it["nama"],
+            it["mac_address"],
+            it["pengguna"],
             it["jenis"],
             it["host_display"],
+            it["kategori"],
             it["fungsi"],
             it["os"],
             it["status"],
@@ -1560,7 +1736,7 @@ def export_ip_allocations(
         ]
         for i, it in enumerate(export_items, start=1)
     ]
-    widths = [6, 18, 28, 12, 18, 34, 24, 14, 34]
+    widths = [6, 18, 20, 26, 12, 18, 16, 30, 22, 14, 34]
     xlsx_bytes = build_openxml_xlsx(headers, xlsx_rows, widths, is_template=False)
     return Response(
         content=xlsx_bytes,
@@ -1586,11 +1762,14 @@ def get_ip_allocation(
         )
     orphan_ids, conflict_ips = _detect_orphan_and_conflict_maps(session, [row])
     allowed_cidrs = [s.cidr for s in _ensure_registered_subnets(session)]
+    mac_warning = _find_mac_duplicate_warning(session, row.mac_address, exclude_id=row.id)
     return IPAllocationPublic.from_model(
         row,
         is_orphan=(row.id in orphan_ids),
         is_conflict=(row.ip_address in conflict_ips or row.status.lower() == "konflik"),
         allowed_subnets=allowed_cidrs,
+        mac_warning=mac_warning,
+        duplicate_mac=bool(mac_warning),
     )
 
 
@@ -1644,11 +1823,14 @@ def create_ip_allocation(
     session.refresh(row)
     invalidate_ip_cache()
 
+    mac_warning = _find_mac_duplicate_warning(session, row.mac_address, exclude_id=row.id)
     orphan_ids, conflict_ips = _detect_orphan_and_conflict_maps(session, [row])
     return IPAllocationPublic.from_model(
         row,
         is_orphan=(row.id in orphan_ids),
         is_conflict=(row.ip_address in conflict_ips),
+        mac_warning=mac_warning,
+        duplicate_mac=bool(mac_warning),
     )
 
 
@@ -1732,6 +1914,9 @@ def _apply_ip_update(
         data.pop("id_aset_host", None)
         data.pop("host_name", None)
 
+    if "mac_address" in data:
+        row.mac_address = normalize_mac_address(data.pop("mac_address"))
+
     for key, val in data.items():
         if key in ("id", "ip_address", "ip_int", "created_at", "keterangan"):
             continue
@@ -1755,11 +1940,14 @@ def _apply_ip_update(
     session.refresh(row)
     invalidate_ip_cache()
 
+    mac_warning = _find_mac_duplicate_warning(session, row.mac_address, exclude_id=row.id)
     orphan_ids, conflict_ips = _detect_orphan_and_conflict_maps(session, [row])
     return IPAllocationPublic.from_model(
         row,
         is_orphan=(row.id in orphan_ids),
         is_conflict=(row.ip_address in conflict_ips),
+        mac_warning=mac_warning,
+        duplicate_mac=bool(mac_warning),
     )
 
 
