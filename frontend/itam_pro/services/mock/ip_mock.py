@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from itam_pro.services.mock.seed import MOCK_ASSETS, SEED_IDS
+from itam_pro.services.validators import mac_matches_search, normalize_mac_address
 
 
 def is_valid_ipv4(ip_str: str) -> bool:
@@ -482,10 +483,46 @@ def find_ip_duplicate_owner(ip_address: str, exclude_id: str = "") -> str | None
     return None
 
 
+def get_duplicate_mac_map() -> dict[str, list[str]]:
+    """Kembalikan daftar MAC yang dipakai lebih dari 1 entri: {mac: [nama1, nama2]}."""
+    by_mac: dict[str, list[str]] = {}
+    for entry in MOCK_IP_ENTRIES:
+        mac = str(entry.get("mac_address", "")).strip().upper()
+        if mac:
+            by_mac.setdefault(mac, []).append(str(entry.get("nama", entry.get("id", ""))))
+    return {mac: names for mac, names in by_mac.items() if len(names) > 1}
+
+
+def find_mac_duplicate_warning(mac_address: str, exclude_id: str = "") -> str:
+    """Cek apakah MAC Address sudah dipakai entri lain; kembalikan pesan peringatan atau ''."""
+    try:
+        normalized = normalize_mac_address(mac_address)
+    except ValueError:
+        return ""
+    if not normalized:
+        return ""
+    matches: list[str] = []
+    for entry in MOCK_IP_ENTRIES:
+        if exclude_id and str(entry.get("id", "")) == exclude_id:
+            continue
+        entry_mac = str(entry.get("mac_address", "")).strip().upper()
+        if entry_mac == normalized:
+            owner = str(entry.get("pengguna") or entry.get("nama") or entry.get("id") or "")
+            ip_val = str(entry.get("ip_address", "")).strip()
+            matches.append(f"{owner} ({ip_val})" if ip_val else owner)
+    if not matches:
+        return ""
+    return (
+        f"Peringatan: MAC Address {normalized} sudah digunakan pada "
+        f"{', '.join(matches)}. Data tetap dapat disimpan."
+    )
+
+
 def enrich_ip_entry(
     raw: dict[str, Any],
     server_map: dict[str, str],
     conflict_map: dict[str, list[str]],
+    mac_dup_map: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Lengkapi field turunan tampilan untuk konsumsi tabel dan drawer (A2, B4)."""
     row = deepcopy(raw)
@@ -522,6 +559,11 @@ def enrich_ip_entry(
     else:
         sub_lbl = base_sub
 
+    mac_clean = str(row.get("mac_address") or "").strip().upper()
+    row["mac_address"] = mac_clean
+    row["mac_display"] = mac_clean or "—"
+    dup_mac_map = mac_dup_map if mac_dup_map is not None else get_duplicate_mac_map()
+    row["duplicate_mac"] = bool(mac_clean and mac_clean in dup_mac_map)
     row["pengguna"] = row.get("pengguna") or row.get("nama") or "—"
     row["kategori"] = row.get("kategori") or ("IP VM" if jenis == "VM" else "IP Operasional")
     row["sub_label"] = sub_lbl
@@ -540,7 +582,10 @@ def query_mock_ip_entries(
     """Query entri IP dengan kalkulasi KPI, filter Jenis (Fisik/VM), dan pengurutan IPv4 numerik."""
     server_map = get_server_assets_map()
     conflict_map = get_conflict_ip_map()
-    all_enriched = [enrich_ip_entry(e, server_map, conflict_map) for e in MOCK_IP_ENTRIES]
+    mac_dup_map = get_duplicate_mac_map()
+    all_enriched = [
+        enrich_ip_entry(e, server_map, conflict_map, mac_dup_map) for e in MOCK_IP_ENTRIES
+    ]
 
     total_all = len(all_enriched)
     count_fisik = sum(1 for x in all_enriched if x.get("jenis") == "Fisik")
@@ -617,6 +662,7 @@ def query_mock_ip_entries(
             haystack = " ".join(
                 [
                     str(item.get("ip_address", "")),
+                    str(item.get("mac_address", "")),
                     str(item.get("nama", "")),
                     str(item.get("pengguna", "")),
                     str(item.get("kategori", "")),
@@ -627,7 +673,9 @@ def query_mock_ip_entries(
                     str(item.get("keterangan", "")),
                 ]
             ).lower()
-            if search not in haystack:
+            if search not in haystack and not mac_matches_search(
+                item.get("mac_address", ""), search
+            ):
                 continue
         filtered.append(item)
 
@@ -695,6 +743,8 @@ def get_vms_on_host(host_asset_id: str) -> list[dict[str, str]]:
 def create_mock_ip_entry(payload: dict[str, Any]) -> dict[str, Any]:
     """Tambahkan entri IP baru ke dalam MOCK_IP_ENTRIES."""
     global _IP_COUNTER
+    mac_normalized = normalize_mac_address(payload.get("mac_address"))
+    mac_warning = find_mac_duplicate_warning(mac_normalized)
     _IP_COUNTER += 1
     jenis = str(payload.get("jenis", "Fisik")).strip()
     pengguna_val = str(payload.get("pengguna") or payload.get("nama") or "").strip()
@@ -702,6 +752,7 @@ def create_mock_ip_entry(payload: dict[str, Any]) -> dict[str, Any]:
     record: dict[str, Any] = {
         "id": f"IP-{_IP_COUNTER:04d}",
         "ip_address": str(payload.get("ip_address", "")).strip(),
+        "mac_address": mac_normalized,
         "nama": nama_val,
         "pengguna": pengguna_val,
         "kategori": str(payload.get("kategori") or "IP Operasional").strip(),
@@ -717,13 +768,22 @@ def create_mock_ip_entry(payload: dict[str, Any]) -> dict[str, Any]:
         "keterangan": str(payload.get("keterangan", "")).strip(),
     }
     MOCK_IP_ENTRIES.append(record)
-    return enrich_ip_entry(record, get_server_assets_map(), get_conflict_ip_map())
+    enriched = enrich_ip_entry(
+        record, get_server_assets_map(), get_conflict_ip_map(), get_duplicate_mac_map()
+    )
+    enriched["mac_warning"] = mac_warning
+    return enriched
 
 
 def update_mock_ip_entry(entry_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Perbarui satu entri IP berdasarkan ID internal."""
     for idx, item in enumerate(MOCK_IP_ENTRIES):
         if item.get("id") == entry_id:
+            if "mac_address" in payload:
+                mac_normalized = normalize_mac_address(payload.get("mac_address"))
+            else:
+                mac_normalized = str(item.get("mac_address", "")).strip().upper()
+            mac_warning = find_mac_duplicate_warning(mac_normalized, exclude_id=entry_id)
             jenis = str(payload.get("jenis", item.get("jenis", "Fisik"))).strip()
             pengguna_val = str(
                 payload.get("pengguna")
@@ -735,6 +795,7 @@ def update_mock_ip_entry(entry_id: str, payload: dict[str, Any]) -> dict[str, An
             updated: dict[str, Any] = {
                 **item,
                 "ip_address": str(payload.get("ip_address", item["ip_address"])).strip(),
+                "mac_address": mac_normalized,
                 "nama": nama_val,
                 "pengguna": pengguna_val,
                 "kategori": str(
@@ -762,7 +823,11 @@ def update_mock_ip_entry(entry_id: str, payload: dict[str, Any]) -> dict[str, An
                 "keterangan": str(payload.get("keterangan", "")).strip(),
             }
             MOCK_IP_ENTRIES[idx] = updated
-            return enrich_ip_entry(updated, get_server_assets_map(), get_conflict_ip_map())
+            enriched = enrich_ip_entry(
+                updated, get_server_assets_map(), get_conflict_ip_map(), get_duplicate_mac_map()
+            )
+            enriched["mac_warning"] = mac_warning
+            return enriched
     return None
 
 
@@ -843,6 +908,7 @@ def get_mock_ip_map(subnet: str = "192.168.1.0/24") -> dict[str, Any]:
                     {
                         "octet": octet,
                         "ip_address": ip_str,
+                        "mac_address": str(alloc.get("mac_address") or "").strip().upper(),
                         "status": cell_status,
                         "is_reserved": False,
                         "is_occupied": True,
@@ -944,7 +1010,9 @@ __all__ = [
     "derive_subnet_24",
     "enrich_ip_entry",
     "find_ip_duplicate_owner",
+    "find_mac_duplicate_warning",
     "get_conflict_ip_map",
+    "get_duplicate_mac_map",
     "get_ip_conflict_summary",
     "get_mock_ip_map",
     "get_server_assets_map",

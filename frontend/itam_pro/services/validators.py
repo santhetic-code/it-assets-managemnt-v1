@@ -111,4 +111,72 @@ def format_tanggal(value: Any, *, empty: str = "—") -> str:
     return raw
 
 
-__all__ = ["format_rupiah", "format_tanggal", "validate_asset_business_rules"]
+_MAC_PATTERNS = (
+    re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"),
+    re.compile(r"^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$"),
+    re.compile(r"^([0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}$"),
+    re.compile(r"^[0-9A-Fa-f]{12}$"),
+)
+
+MAC_ADDRESS_ERROR_MSG = (
+    "Format MAC Address tidak valid. Gunakan format AA:BB:CC:DD:EE:FF, "
+    "AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff, atau 12 karakter hex."
+)
+
+
+def normalize_mac_address(mac_str: str | None) -> str:
+    """Validasi & normalisasi MAC Address ke huruf besar berpemisah ':'. Kosong diizinkan."""
+    if mac_str is None:
+        return ""
+    cleaned = mac_str.strip()
+    if not cleaned:
+        return ""
+    if not any(pattern.match(cleaned) for pattern in _MAC_PATTERNS):
+        raise ValueError(MAC_ADDRESS_ERROR_MSG)
+    hex_only = re.sub(r"[:\-\.]", "", cleaned).upper()
+    return ":".join(hex_only[i : i + 2] for i in range(0, 12, 2))
+
+
+def validate_mac_address(mac_str: str | None) -> tuple[str, str | None]:
+    """Kembalikan (mac_terformat, pesan_error_atau_None)."""
+    try:
+        return normalize_mac_address(mac_str), None
+    except ValueError as exc:
+        return "", str(exc)
+
+
+def strip_mac_separators(value: str | None) -> str:
+    """Hapus pemisah MAC (':', '-', '.') untuk pencocokan pencarian."""
+    if not value:
+        return ""
+    return re.sub(r"[:\-\.]", "", value.strip()).lower()
+
+
+def mac_matches_search(mac_address: str | None, search_query: str | None) -> bool:
+    """Cek kecocokan pencarian terhadap MAC Address dengan atau tanpa pemisah."""
+    mac_raw = (mac_address or "").strip().lower()
+    query_raw = (search_query or "").strip().lower()
+    if not mac_raw or not query_raw:
+        return False
+    if query_raw in mac_raw:
+        return True
+    if not re.fullmatch(r"[0-9a-f:\-\.]+", query_raw):
+        return False
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){2,3}", query_raw):
+        return False
+    norm_query = strip_mac_separators(query_raw)
+    if not norm_query:
+        return False
+    return norm_query in strip_mac_separators(mac_raw)
+
+
+__all__ = [
+    "MAC_ADDRESS_ERROR_MSG",
+    "format_rupiah",
+    "format_tanggal",
+    "mac_matches_search",
+    "normalize_mac_address",
+    "strip_mac_separators",
+    "validate_asset_business_rules",
+    "validate_mac_address",
+]
