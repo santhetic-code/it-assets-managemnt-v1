@@ -237,11 +237,12 @@ def ip_form_modal() -> rx.Component:
                                 width="100%",
                             ),
                             rx.vstack(
-                                _field_label("Pengguna", required=True),
+                                _field_label("MAC Address", optional=True),
                                 _text_input(
-                                    value=IPState.form_pengguna,
-                                    on_change=IPState.set_form_pengguna,
-                                    placeholder="Nama pengguna/sistem...",
+                                    value=IPState.form_mac_address,
+                                    on_change=IPState.set_form_mac_address,
+                                    placeholder="AA:BB:CC:DD:EE:FF",
+                                    monospace=True,
                                 ),
                                 spacing="1",
                                 align="start",
@@ -255,6 +256,40 @@ def ip_form_modal() -> rx.Component:
                                     "gap": Space.S4,
                                 }
                             ),
+                        ),
+                        rx.cond(
+                            IPState.form_mac_warning != "",
+                            rx.hstack(
+                                rx.icon(tag="triangle-alert", size=16, color=Color.WARNING_FG),
+                                rx.text(
+                                    IPState.form_mac_warning,
+                                    font_size=FontSize.XS,
+                                    font_weight=FontWeight.SEMIBOLD,
+                                    color=Color.WARNING_FG,
+                                ),
+                                spacing="2",
+                                align="center",
+                                width="100%",
+                                padding="9px 12px",
+                                style=rx.Style(
+                                    {
+                                        "background_color": Color.WARNING_BG,
+                                        "border": f"1px solid {Color.WARNING_BORDER}",
+                                        "border_radius": Radius.CONTROL,
+                                    }
+                                ),
+                            ),
+                        ),
+                        rx.vstack(
+                            _field_label("Pengguna", required=True),
+                            _text_input(
+                                value=IPState.form_pengguna,
+                                on_change=IPState.set_form_pengguna,
+                                placeholder="Nama pengguna/sistem...",
+                            ),
+                            spacing="1",
+                            align="start",
+                            width="100%",
                         ),
                         rx.cond(
                             IPState.is_form_vm,

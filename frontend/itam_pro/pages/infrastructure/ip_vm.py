@@ -38,6 +38,13 @@ IP_TABLE_COLUMNS: list[ColumnDef] = [
         "sort_key": "ip_address",
     },
     {
+        "key": "mac_display",
+        "header": "MAC Address",
+        "width": "165px",
+        "min_width": "155px",
+        "render_type": "text",
+    },
+    {
         "key": "pengguna",
         "header": "Pengguna",
         "width": "220px",
@@ -352,7 +359,7 @@ def _futuristic_filter_bar() -> rx.Component:
         ),
     )
     return pill_filter_bar(
-        search_placeholder="Cari IP, pengguna, os...",
+        search_placeholder="Cari IP, MAC, pengguna, os...",
         search_value=IPState.search_query,
         on_search_change=IPState.set_search_query,
         selects=[
@@ -1170,12 +1177,14 @@ def _ip_import_modal() -> rx.Component:
                             ),
                             rx.hstack(
                                 _col_chip("IP Address", required=True),
-                                _col_chip("Nama Server/VM", required=True),
+                                _col_chip("MAC Address", required=False),
+                                _col_chip("Pengguna", required=True),
                                 _col_chip("Jenis (Fisik/VM)", required=True),
-                                _col_chip("Host Server (wajib VM)", required=False),
-                                _col_chip("Status", required=False),
+                                _col_chip("Host (wajib VM)", required=False),
+                                _col_chip("Kategori", required=False),
                                 _col_chip("Fungsi", required=False),
                                 _col_chip("OS", required=False),
+                                _col_chip("Status", required=False),
                                 _col_chip("Keterangan", required=False),
                                 spacing="2",
                                 wrap="wrap",
@@ -1827,6 +1836,7 @@ def _ip_print_modal() -> rx.Component:
                                 letter_spacing="0.05em",
                             ),
                             _print_col_checkbox("IP Address", IPState.print_col_ip, "ip"),
+                            _print_col_checkbox("MAC Address", IPState.print_col_mac, "mac"),
                             _print_col_checkbox("Pengguna", IPState.print_col_pengguna, "pengguna"),
                             _print_col_checkbox(
                                 "Jenis (Fisik/VM)", IPState.print_col_jenis, "jenis"
@@ -1911,6 +1921,11 @@ def _ip_print_modal() -> rx.Component:
                                             rx.fragment(),
                                         ),
                                         rx.cond(
+                                            IPState.print_col_mac,
+                                            rx.table.column_header_cell("MAC Address"),
+                                            rx.fragment(),
+                                        ),
+                                        rx.cond(
                                             IPState.print_col_pengguna,
                                             rx.table.column_header_cell("Pengguna"),
                                             rx.fragment(),
@@ -1959,6 +1974,17 @@ def _ip_print_modal() -> rx.Component:
                                                         font_family="monospace",
                                                         font_size="11px",
                                                         font_weight=FontWeight.BOLD,
+                                                    )
+                                                ),
+                                                rx.fragment(),
+                                            ),
+                                            rx.cond(
+                                                IPState.print_col_mac,
+                                                rx.table.cell(
+                                                    rx.text(
+                                                        r["mac_display"],
+                                                        font_family="monospace",
+                                                        font_size="11px",
                                                     )
                                                 ),
                                                 rx.fragment(),
