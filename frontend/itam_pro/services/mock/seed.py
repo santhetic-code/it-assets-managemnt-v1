@@ -798,7 +798,8 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     row["catatan"] = row.get("catatan") or "—"
     if kat == "UPS":
         raw_merk = str(attrs.get("merk") or "").strip()
-        row["merk"] = raw_merk or _extract_ups_merk_from_name(str(row.get("nama_aset") or "")) or "—"
+        nama_aset = str(row.get("nama_aset") or "")
+        row["merk"] = raw_merk or _extract_ups_merk_from_name(nama_aset) or "—"
     row["merk_ukuran"] = (
         attrs.get("merk_ukuran")
         or row.get("nama_aset")

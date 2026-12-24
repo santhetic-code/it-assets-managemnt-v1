@@ -4,11 +4,22 @@ from datetime import date
 
 import pytest
 
+import itam_pro.config as frontend_config
+import itam_pro.services.api_client as api_client_module
+import itam_pro.states.asset_state as asset_state_module
 from itam_pro.services.api_client import api_client
 from itam_pro.services.mock.ip_mock import MOCK_IP_ENTRIES, query_mock_ip_entries
 from itam_pro.services.mock.seed import MOCK_ASSETS, flatten_asset_row
 from itam_pro.states.asset_state import AssetState
 from itam_pro.states.ip_state import IPState
+
+
+@pytest.fixture(autouse=True)
+def _force_mock_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pastikan unit test form tidak bergantung pada USE_MOCK di .env lokal."""
+    monkeypatch.setattr(frontend_config, "USE_MOCK", True)
+    monkeypatch.setattr(api_client_module, "USE_MOCK", True)
+    monkeypatch.setattr(asset_state_module, "USE_MOCK", True)
 
 
 def test_duplicate_count_validation() -> None:

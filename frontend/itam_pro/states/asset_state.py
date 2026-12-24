@@ -2151,7 +2151,11 @@ class AssetState(rx.State):
             ).strip()
             if plat_changed or kat_changed:
                 edit_payload["digunakan_oleh"] = user_val
-        elif user_val != orig_user_form or sub_changed or kat_changed:
+        elif (
+            self.form_digunakan_oleh.strip() != orig_user_form
+            or sub_changed
+            or kat_changed
+        ):
             edit_payload["digunakan_oleh"] = user_val
 
         # Hitung diff atribut yang benar-benar diubah
