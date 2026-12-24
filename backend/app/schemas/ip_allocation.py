@@ -1,6 +1,7 @@
 """Skema Pydantic untuk validasi dan kontrak respons modul IP & VM."""
 
 import ipaddress
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -33,6 +34,32 @@ def parse_and_validate_ipv4(ip_str: str) -> tuple[str, int]:
     return str(ipaddress.IPv4Address(ip_int)), ip_int
 
 
+_MAC_PATTERNS = (
+    re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"),
+    re.compile(r"^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$"),
+    re.compile(r"^([0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}$"),
+    re.compile(r"^[0-9A-Fa-f]{12}$"),
+)
+
+MAC_ADDRESS_ERROR_MSG = (
+    "Format MAC Address tidak valid. Gunakan format AA:BB:CC:DD:EE:FF, "
+    "AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff, atau 12 karakter hex."
+)
+
+
+def normalize_mac_address(mac_str: str | None) -> str:
+    """Validasi & normalisasi MAC Address ke huruf besar berpemisah ':'. Kosong diizinkan."""
+    if mac_str is None:
+        return ""
+    cleaned = mac_str.strip()
+    if not cleaned:
+        return ""
+    if not any(pattern.match(cleaned) for pattern in _MAC_PATTERNS):
+        raise ValueError(MAC_ADDRESS_ERROR_MSG)
+    hex_only = re.sub(r"[:\-\.]", "", cleaned).upper()
+    return ":".join(hex_only[i : i + 2] for i in range(0, 12, 2))
+
+
 def is_ip_in_subnets(
     ip_str: str,
     allowed_cidrs: Sequence[str] = (DEFAULT_REGISTERED_SUBNET,),
@@ -59,7 +86,7 @@ def normalize_keterangan(
     """Normalisasi Keterangan: simpan kosong/spasi/strip atau identik Fungsi sebagai None (A2)."""
     if keterangan is None:
         return None
-    ket_clean = str(keterangan).strip()
+    ket_clean = keterangan.strip()
     if not ket_clean or ket_clean in ("-", "—"):
         return None
     fungsi_clean = (fungsi or "").strip()
@@ -154,6 +181,11 @@ class IPAllocationCreate(BaseModel):
     def _validate_ip(cls, v: str) -> str:
         canonical, _ = parse_and_validate_ipv4(v)
         return canonical
+
+    @field_validator("mac_address", mode="before")
+    @classmethod
+    def _validate_mac(cls, v: Any) -> str:
+        return normalize_mac_address(v)
 
     @field_validator("lokasi")
     @classmethod
@@ -313,6 +345,11 @@ class IPAllocationUpdate(BaseModel):
         canonical, _ = parse_and_validate_ipv4(v)
         return canonical
 
+    @field_validator("mac_address", mode="before")
+    @classmethod
+    def _validate_mac(cls, v: Any) -> str:
+        return normalize_mac_address(v)
+
 
 def _compute_cidr_subnet(ip_address: str, raw_subnet: str) -> str:
     """Mengembalikan format subnet CIDR /24 untuk UI frontend (misal 192.168.1.0/24)."""
@@ -368,6 +405,8 @@ class IPAllocationPublic(BaseModel):
     storage: str
     port_servis: str
     mac_address: str
+    mac_warning: str = ""
+    duplicate_mac: bool = False
     pengguna: str
     keterangan: str | None = None
     fungsi: str = ""
@@ -380,6 +419,8 @@ class IPAllocationPublic(BaseModel):
         is_orphan: bool = False,
         is_conflict: bool = False,
         allowed_subnets: Sequence[str] = (DEFAULT_REGISTERED_SUBNET,),
+        mac_warning: str = "",
+        duplicate_mac: bool = False,
     ) -> "IPAllocationPublic":
         host_display = row.host_name or (row.id_aset_host or "-")
         jenis_val = "VM" if row.is_vm else "Fisik"
@@ -450,6 +491,8 @@ class IPAllocationPublic(BaseModel):
             storage=row.storage,
             port_servis=row.port_servis,
             mac_address=row.mac_address,
+            mac_warning=mac_warning,
+            duplicate_mac=duplicate_mac or bool(mac_warning),
             pengguna=row.pengguna or row.nama_perangkat,
             keterangan=ket_norm,
             fungsi=fungsi_val,

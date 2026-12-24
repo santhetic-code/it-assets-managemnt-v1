@@ -150,16 +150,30 @@ def build_openxml_xlsx(
 
     dv_xml = ""
     if is_template:
-        dv_xml = """<dataValidations count="2">
-  <dataValidation type="list" allowBlank="0" showInputMessage="1"
-    showErrorMessage="1" sqref="C2:C500">
+        dv_parts: list[str] = []
+        lower_headers = [h.strip().lower() for h in headers]
+        if "jenis" in lower_headers:
+            jenis_col = col_letter(lower_headers.index("jenis") + 1)
+            dv_parts.append(
+                f"""  <dataValidation type="list" allowBlank="0" showInputMessage="1"
+    showErrorMessage="1" sqref="{jenis_col}2:{jenis_col}500">
     <formula1>"Fisik,VM"</formula1>
-  </dataValidation>
-  <dataValidation type="list" allowBlank="0" showInputMessage="1"
-    showErrorMessage="1" sqref="E2:E500">
+  </dataValidation>"""
+            )
+        if "status" in lower_headers:
+            status_col = col_letter(lower_headers.index("status") + 1)
+            dv_parts.append(
+                f"""  <dataValidation type="list" allowBlank="0" showInputMessage="1"
+    showErrorMessage="1" sqref="{status_col}2:{status_col}500">
     <formula1>"Aktif,Nonaktif"</formula1>
-  </dataValidation>
-</dataValidations>"""
+  </dataValidation>"""
+            )
+        if dv_parts:
+            dv_xml = (
+                f'<dataValidations count="{len(dv_parts)}">\n'
+                + "\n".join(dv_parts)
+                + "\n</dataValidations>"
+            )
 
     sheet_xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -265,15 +279,16 @@ def build_a4_landscape_ip_pdf(
     table_w = page_w - 2 * margin_x  # 777.89 pt
 
     all_col_specs = [
-        ("no", "No", 30.0, 5),
-        ("ip_address", "IP Address", 88.0, 15),
-        ("pengguna", "Nama Server / VM", 132.0, 22),
-        ("jenis", "Jenis", 48.0, 7),
-        ("host", "Host", 78.0, 13),
-        ("fungsi", "Fungsi", 145.0, 25),
-        ("os", "OS", 102.0, 18),
-        ("status", "Status", 58.0, 9),
-        ("keterangan", "Keterangan", 96.89, 16),
+        ("no", "No", 24.0, 4),
+        ("ip_address", "IP Address", 76.0, 15),
+        ("mac_address", "MAC Address", 94.0, 18),
+        ("pengguna", "Nama Server / VM", 112.0, 20),
+        ("jenis", "Jenis", 40.0, 7),
+        ("host", "Host", 70.0, 13),
+        ("fungsi", "Fungsi", 122.0, 22),
+        ("os", "OS", 86.0, 16),
+        ("status", "Status", 54.0, 9),
+        ("keterangan", "Keterangan", 99.89, 18),
     ]
 
     if selected_columns:
@@ -295,9 +310,11 @@ def build_a4_landscape_ip_pdf(
     for idx, r in enumerate(rows, start=1):
         ket_val = str(r.get("keterangan") or "—").strip() or "—"
         host_val = str(r.get("host_display") or r.get("host_label") or "—").strip()
+        mac_val = str(r.get("mac_address") or "—").strip() or "—"
         val_map = {
             "no": str(idx),
             "ip_address": str(r.get("ip_address") or "—"),
+            "mac_address": mac_val,
             "pengguna": str(r.get("nama") or r.get("pengguna") or "—"),
             "jenis": str(r.get("jenis") or "Fisik"),
             "host": host_val,
@@ -360,11 +377,15 @@ def build_a4_landscape_ip_pdf(
         cmds.append("0.059 0.090 0.165 rg")
         cmds.append(f"{margin_x:.2f} {th_top - th_h:.2f} {table_w:.2f} {th_h:.2f} re f")
 
+        header_font_sz = "8.0" if len(col_defs) >= 10 else "8.5"
+        cell_font_sz = "7.8" if len(col_defs) >= 10 else "8.2"
+        cell_pad_x = 5.0 if len(col_defs) >= 10 else 6.0
+
         cmds.append("1 1 1 rg")
         x_pos = margin_x
         for c_title, c_w, _ in col_defs:
             cmds.append(
-                f"BT /F2 8.5 Tf {x_pos + 6:.2f} {th_top - 16.5:.2f} Td "
+                f"BT /F2 {header_font_sz} Tf {x_pos + cell_pad_x:.2f} {th_top - 16.5:.2f} Td "
                 f"({pdf_escape(c_title)}) Tj ET"
             )
             x_pos += c_w
@@ -399,12 +420,12 @@ def build_a4_landscape_ip_pdf(
                     )
                 else:
                     cmds.append("0.059 0.090 0.165 rg")
-                    font_ref = "/F2" if c_i in (1, 2) else "/F1"
+                    font_ref = "/F2" if col_keys[c_i] in ("ip_address", "pengguna") else "/F1"
                     for l_idx, line_str in enumerate(lines):
                         line_y = y_top - 13.0 - (l_idx * 10.5)
                         cmds.append(
-                            f"BT {font_ref} 8.2 Tf {x_pos + 6:.2f} {line_y:.2f} Td "
-                            f"({pdf_escape(line_str)}) Tj ET"
+                            f"BT {font_ref} {cell_font_sz} Tf {x_pos + cell_pad_x:.2f} "
+                            f"{line_y:.2f} Td ({pdf_escape(line_str)}) Tj ET"
                         )
                 x_pos += c_w
             y_top = y_bot
