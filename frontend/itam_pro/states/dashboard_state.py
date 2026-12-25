@@ -87,12 +87,44 @@ def format_id_number(value: int | float, decimals: int = 0) -> str:
 
 CATEGORY_COLOR_MAP: dict[str, str] = {
     "pc": Color.ACCENT,
-    "monitor": Color.CHART_MONITOR,
+    "komputer": Color.ACCENT,
     "server": Color.SIDEBAR,
-    "ups": Color.CHART_UPS,
-    "router": Color.PURPLE_FG,
+    "laptop": Color.SKY_600,
+    "monitor": Color.CHART_MONITOR,
+    "keyboard-mouse": Color.BLUE_600,
+    "ssd-hdd": Color.SUCCESS_FG,
     "ssd": Color.SUCCESS_FG,
+    "ram": Color.PURPLE_600,
+    "ups": Color.CHART_UPS,
+    "ac": Color.GREEN_400,
+    "cctv": Color.RED_600,
+    "kendaraan": Color.AMBER_600,
+    "furnitur": Color.WARNING_BAR,
+    "jaringan": Color.PURPLE_FG,
+    "router": Color.PURPLE_FG,
+    "lainnya": Color.CHART_OTHER,
     "other": Color.CHART_OTHER,
+}
+
+CATEGORY_HREF_MAP: dict[str, str] = {
+    "pc": "/assets?category=komputer",
+    "komputer": "/assets?category=komputer",
+    "server": "/assets?kategori=Server",
+    "laptop": "/assets?category=laptop",
+    "monitor": "/assets?category=monitor",
+    "keyboard-mouse": "/assets?category=keyboard-mouse",
+    "ssd-hdd": "/assets?category=ssd-hdd",
+    "ssd": "/assets?category=ssd-hdd",
+    "ram": "/assets?category=ram",
+    "ups": "/assets?category=ups",
+    "ac": "/assets?category=ac",
+    "cctv": "/assets?category=cctv",
+    "kendaraan": "/assets?category=kendaraan",
+    "furnitur": "/assets?category=furnitur",
+    "jaringan": "/assets?category=jaringan",
+    "router": "/assets?category=jaringan",
+    "lainnya": "/assets?category=lainnya",
+    "other": "/assets?category=lainnya",
 }
 
 
@@ -289,7 +321,7 @@ class DashboardState(rx.State):
                 for c in raw_categories
                 if _safe_int(c.get("count", 0)) > 0
             ]
-            category_breakdown = " · ".join(parts[:4])
+            category_breakdown = " · ".join(parts[:6])
 
         # Banner ringkas amber di bawah header
         banner_parts: list[str] = []
@@ -406,30 +438,53 @@ class DashboardState(rx.State):
             for item in raw_purchases
         ]
 
-        # Aset per Kategori (Donat + Legenda)
-        if not USE_MOCK and raw_categories:
+        # Aset per Kategori (Donat + Legenda) & Sinkronisasi Sidebar Counts
+        raw_cat_counts = kpis.get("category_counts") or data.get("category_counts")
+        if raw_cat_counts or raw_categories:
             try:
                 asset_st = await self.get_state(AssetState)
-                cat_map = {
-                    str(c.get("category_key", "")).lower(): _safe_int(c.get("count", 0))
-                    for c in raw_categories
-                }
-                asset_st.sidebar_counts = {
-                    "all": total_assets,
-                    "komputer": cat_map.get("komputer", 0),
-                    "laptop": cat_map.get("laptop", 0),
-                    "monitor": cat_map.get("monitor", 0),
-                    "keyboard-mouse": cat_map.get("keyboard-mouse", 0),
-                    "ssd-hdd": cat_map.get("ssd-hdd", 0),
-                    "ram": cat_map.get("ram", 0),
-                    "ups": cat_map.get("ups", 0),
-                    "ac": cat_map.get("ac", 0),
-                    "cctv": cat_map.get("cctv", 0),
-                    "kendaraan": cat_map.get("kendaraan", 0),
-                    "furnitur": cat_map.get("furnitur", 0),
-                    "jaringan": cat_map.get("jaringan", 0),
-                    "lainnya": cat_map.get("lainnya", 0),
-                }
+                if isinstance(raw_cat_counts, dict) and raw_cat_counts:
+                    asset_st.sidebar_counts = {
+                        "all": _safe_int(raw_cat_counts.get("all", total_assets)),
+                        "komputer": _safe_int(raw_cat_counts.get("komputer", 0)),
+                        "laptop": _safe_int(raw_cat_counts.get("laptop", 0)),
+                        "monitor": _safe_int(raw_cat_counts.get("monitor", 0)),
+                        "keyboard-mouse": _safe_int(raw_cat_counts.get("keyboard-mouse", 0)),
+                        "ssd-hdd": _safe_int(raw_cat_counts.get("ssd-hdd", 0)),
+                        "ram": _safe_int(raw_cat_counts.get("ram", 0)),
+                        "ups": _safe_int(raw_cat_counts.get("ups", 0)),
+                        "ac": _safe_int(raw_cat_counts.get("ac", 0)),
+                        "cctv": _safe_int(raw_cat_counts.get("cctv", 0)),
+                        "kendaraan": _safe_int(raw_cat_counts.get("kendaraan", 0)),
+                        "furnitur": _safe_int(raw_cat_counts.get("furnitur", 0)),
+                        "jaringan": _safe_int(raw_cat_counts.get("jaringan", 0)),
+                        "lainnya": _safe_int(raw_cat_counts.get("lainnya", 0)),
+                    }
+                else:
+                    cat_map = {
+                        str(c.get("category_key", "")).lower(): _safe_int(c.get("count", 0))
+                        for c in raw_categories
+                    }
+                    asset_st.sidebar_counts = {
+                        "all": total_assets,
+                        "komputer": (
+                            cat_map.get("komputer", 0)
+                            + cat_map.get("pc", 0)
+                            + cat_map.get("server", 0)
+                        ),
+                        "laptop": cat_map.get("laptop", 0),
+                        "monitor": cat_map.get("monitor", 0),
+                        "keyboard-mouse": cat_map.get("keyboard-mouse", 0),
+                        "ssd-hdd": cat_map.get("ssd-hdd", 0) + cat_map.get("ssd", 0),
+                        "ram": cat_map.get("ram", 0),
+                        "ups": cat_map.get("ups", 0),
+                        "ac": cat_map.get("ac", 0),
+                        "cctv": cat_map.get("cctv", 0),
+                        "kendaraan": cat_map.get("kendaraan", 0),
+                        "furnitur": cat_map.get("furnitur", 0),
+                        "jaringan": cat_map.get("jaringan", 0) + cat_map.get("router", 0),
+                        "lainnya": cat_map.get("lainnya", 0) + cat_map.get("other", 0),
+                    }
             except Exception:
                 pass
         self.category_assets = [
@@ -440,9 +495,13 @@ class DashboardState(rx.State):
                 "fill": CATEGORY_COLOR_MAP.get(
                     str(cat.get("category_key", "")).lower(), Color.CHART_OTHER
                 ),
-                "href": f"/assets?kategori={cat['name']}",
+                "href": CATEGORY_HREF_MAP.get(
+                    str(cat.get("category_key", "")).lower(),
+                    "/assets",
+                ),
             }
             for cat in raw_categories
+            if _safe_int(cat.get("count", 0)) > 0
         ]
 
         # Beban UPS Tertinggi (3 teratas)

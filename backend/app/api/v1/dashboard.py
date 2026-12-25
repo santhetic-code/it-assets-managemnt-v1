@@ -46,7 +46,7 @@ def get_dashboard_overview(
 
     # 1. Aset & Daya
     all_assets = list(session.exec(select(Asset).where(col(Asset.deleted_at).is_(None))).all())
-    _, asset_sum, _ = compute_asset_summary(session)
+    _, asset_sum, asset_category_counts = compute_asset_summary(session)
     _, _, _, _, power_sum = _build_power_analytics(
         all_assets,
         tarif_per_kwh=DEFAULT_TARIF_PER_KWH,
@@ -264,17 +264,72 @@ def get_dashboard_overview(
         for idx, (_, name, amt) in enumerate(active_months)
     ]
 
-    # Distribusi kategori format frontend
-    pc_only_count = cat_counts.get("PC", 0) + cat_counts.get("Laptop", 0)
-    srv_only_count = cat_counts.get("Server", 0)
-    mon_count = cat_counts.get("Monitor", 0)
-    ups_count = cat_counts.get("UPS", 0)
-    assets_by_category_fe = [
-        {"name": "PC & Laptop", "count": pc_only_count, "category_key": "pc"},
-        {"name": "Server", "count": srv_only_count, "category_key": "server"},
-        {"name": "Monitor", "count": mon_count, "category_key": "monitor"},
-        {"name": "UPS", "count": ups_count, "category_key": "ups"},
+    # Distribusi kategori format frontend (menghitung seluruh kategori aset)
+    category_bucket_map: dict[str, tuple[str, str]] = {
+        "pc": ("PC", "komputer"),
+        "komputer": ("PC", "komputer"),
+        "server": ("Server", "server"),
+        "laptop": ("Laptop", "laptop"),
+        "monitor": ("Monitor", "monitor"),
+        "keyboard & mouse": ("Keyboard & Mouse", "keyboard-mouse"),
+        "keyboard": ("Keyboard & Mouse", "keyboard-mouse"),
+        "mouse": ("Keyboard & Mouse", "keyboard-mouse"),
+        "ssd & hdd": ("SSD & HDD", "ssd-hdd"),
+        "ssd": ("SSD & HDD", "ssd-hdd"),
+        "hdd": ("SSD & HDD", "ssd-hdd"),
+        "ssd/hdd": ("SSD & HDD", "ssd-hdd"),
+        "ram": ("RAM", "ram"),
+        "ups": ("UPS", "ups"),
+        "ac": ("AC", "ac"),
+        "cctv": ("CCTV", "cctv"),
+        "kendaraan": ("Kendaraan", "kendaraan"),
+        "mobil": ("Kendaraan", "kendaraan"),
+        "motor": ("Kendaraan", "kendaraan"),
+        "furnitur": ("Furnitur", "furnitur"),
+        "meja": ("Furnitur", "furnitur"),
+        "kursi": ("Furnitur", "furnitur"),
+        "lemari": ("Furnitur", "furnitur"),
+        "jaringan": ("Jaringan", "jaringan"),
+        "router": ("Jaringan", "jaringan"),
+        "switch": ("Jaringan", "jaringan"),
+        "router/switch": ("Jaringan", "jaringan"),
+        "access point": ("Jaringan", "jaringan"),
+        "lainnya": ("Lainnya", "lainnya"),
+        "aset lain": ("Lainnya", "lainnya"),
+    }
+    bucket_order: list[tuple[str, str]] = [
+        ("PC", "komputer"),
+        ("Server", "server"),
+        ("Laptop", "laptop"),
+        ("Monitor", "monitor"),
+        ("Keyboard & Mouse", "keyboard-mouse"),
+        ("SSD & HDD", "ssd-hdd"),
+        ("RAM", "ram"),
+        ("UPS", "ups"),
+        ("AC", "ac"),
+        ("CCTV", "cctv"),
+        ("Kendaraan", "kendaraan"),
+        ("Furnitur", "furnitur"),
+        ("Jaringan", "jaringan"),
+        ("Lainnya", "lainnya"),
     ]
+    bucket_counts: dict[str, int] = {name: 0 for name, _ in bucket_order}
+    for a in all_assets:
+        kat_low = (a.kategori or "").strip().lower()
+        b_name, _ = category_bucket_map.get(kat_low, ("Lainnya", "lainnya"))
+        bucket_counts[b_name] = bucket_counts.get(b_name, 0) + 1
+
+    assets_by_category_fe = [
+        {"name": name, "count": bucket_counts[name], "category_key": slug_key}
+        for name, slug_key in bucket_order
+        if bucket_counts.get(name, 0) > 0
+    ]
+    kpis_frontend["category_counts"] = asset_category_counts
+    kpis_frontend["category_breakdown"] = (
+        " · ".join(f"{c['name']} {c['count']}" for c in assets_by_category_fe[:5])
+        if assets_by_category_fe
+        else "Belum ada aset"
+    )
 
     # Beban UPS format frontend
     ups_assets = [a for a in all_assets if (a.kategori or "").upper() == "UPS"]

@@ -13,7 +13,7 @@ from itam_pro.services.mock.maintenance_mock import (
     MOCK_MAINTENANCE_PLANS,
     calculate_plan_status,
 )
-from itam_pro.services.mock.seed import MOCK_ASSETS
+from itam_pro.services.mock.seed import MOCK_ASSETS, get_mock_category_counts
 from itam_pro.services.power_service import (
     MOCK_POWER_ASSUMPTIONS,
     _build_ups_links_and_items,
@@ -152,19 +152,74 @@ def calculate_dashboard_metrics() -> dict[str, Any]:
         if str(a.get("tanggal_masuk_gudang", "")).startswith(f"{today.year}-{today.month:02d}")
     )
 
-    # 2. Donut (Aset per Kategori) & Ringkasan Breakdown
-    cat_counts: dict[str, int] = defaultdict(int)
-    for a in MOCK_ASSETS:
-        cat_counts[str(a.get("kategori") or "Lainnya")] += 1
-    assets_by_category = [
-        {"name": k, "count": v, "category_key": k.lower()} for k, v in cat_counts.items()
+    # 2. Donut (Aset per Kategori) & Ringkasan Breakdown (seluruh kategori aset)
+    category_bucket_map: dict[str, tuple[str, str]] = {
+        "pc": ("PC", "komputer"),
+        "komputer": ("PC", "komputer"),
+        "server": ("Server", "server"),
+        "laptop": ("Laptop", "laptop"),
+        "monitor": ("Monitor", "monitor"),
+        "keyboard & mouse": ("Keyboard & Mouse", "keyboard-mouse"),
+        "keyboard": ("Keyboard & Mouse", "keyboard-mouse"),
+        "mouse": ("Keyboard & Mouse", "keyboard-mouse"),
+        "ssd & hdd": ("SSD & HDD", "ssd-hdd"),
+        "ssd": ("SSD & HDD", "ssd-hdd"),
+        "hdd": ("SSD & HDD", "ssd-hdd"),
+        "ssd/hdd": ("SSD & HDD", "ssd-hdd"),
+        "ram": ("RAM", "ram"),
+        "ups": ("UPS", "ups"),
+        "ac": ("AC", "ac"),
+        "cctv": ("CCTV", "cctv"),
+        "kendaraan": ("Kendaraan", "kendaraan"),
+        "mobil": ("Kendaraan", "kendaraan"),
+        "motor": ("Kendaraan", "kendaraan"),
+        "furnitur": ("Furnitur", "furnitur"),
+        "meja": ("Furnitur", "furnitur"),
+        "kursi": ("Furnitur", "furnitur"),
+        "lemari": ("Furnitur", "furnitur"),
+        "jaringan": ("Jaringan", "jaringan"),
+        "router": ("Jaringan", "jaringan"),
+        "switch": ("Jaringan", "jaringan"),
+        "router/switch": ("Jaringan", "jaringan"),
+        "access point": ("Jaringan", "jaringan"),
+        "lainnya": ("Lainnya", "lainnya"),
+        "aset lain": ("Lainnya", "lainnya"),
+    }
+    bucket_order: list[tuple[str, str]] = [
+        ("PC", "komputer"),
+        ("Server", "server"),
+        ("Laptop", "laptop"),
+        ("Monitor", "monitor"),
+        ("Keyboard & Mouse", "keyboard-mouse"),
+        ("SSD & HDD", "ssd-hdd"),
+        ("RAM", "ram"),
+        ("UPS", "ups"),
+        ("AC", "ac"),
+        ("CCTV", "cctv"),
+        ("Kendaraan", "kendaraan"),
+        ("Furnitur", "furnitur"),
+        ("Jaringan", "jaringan"),
+        ("Lainnya", "lainnya"),
     ]
-    preferred_order = ("PC", "Server", "UPS", "Monitor")
-    breakdown_parts = [f"{k} {cat_counts[k]}" for k in preferred_order if cat_counts.get(k, 0) > 0]
-    for k, v in cat_counts.items():
-        if k not in preferred_order and v > 0 and len(breakdown_parts) < 5:
-            breakdown_parts.append(f"{k} {v}")
-    category_breakdown = " · ".join(breakdown_parts) if breakdown_parts else "Belum ada aset"
+    bucket_counts: dict[str, int] = {name: 0 for name, _ in bucket_order}
+    for a in MOCK_ASSETS:
+        kat_low = str(a.get("kategori") or "Lainnya").strip().lower()
+        b_name, _ = category_bucket_map.get(kat_low, ("Lainnya", "lainnya"))
+        bucket_counts[b_name] = bucket_counts.get(b_name, 0) + 1
+
+    assets_by_category = [
+        {"name": name, "count": bucket_counts[name], "category_key": slug_key}
+        for name, slug_key in bucket_order
+        if bucket_counts.get(name, 0) > 0
+    ]
+    category_counts = get_mock_category_counts()
+    if not assets_by_category:
+        category_breakdown = "Belum ada aset"
+    elif len(assets_by_category) <= 6:
+        category_breakdown = " · ".join(f"{c['name']} {c['count']}" for c in assets_by_category)
+    else:
+        shown = " · ".join(f"{c['name']} {c['count']}" for c in assets_by_category[:5])
+        category_breakdown = f"{shown} · +{len(assets_by_category) - 5} lainnya"
 
     # 3. Pembelian per Bulan (sumber tunggal dari MOCK_PURCHASES)
     purchase_agg = aggregate_monthly_purchases()
@@ -204,6 +259,7 @@ def calculate_dashboard_metrics() -> dict[str, Any]:
         "kpis": {
             "total_assets": total_assets,
             "category_breakdown": category_breakdown,
+            "category_counts": category_counts,
             "new_assets_this_month": new_assets_this_month,
             "in_use_assets": in_use_assets,
             "in_use_percent": in_use_percent,
@@ -221,6 +277,7 @@ def calculate_dashboard_metrics() -> dict[str, Any]:
         "purchase_total_rp": purchase_agg["total_rp"],
         "purchase_total_million": purchase_agg["total_million"],
         "assets_by_category": assets_by_category,
+        "category_counts": category_counts,
         "ups_loads": top_ups_loads,
         "ip_conflict_count": ip_conflict["conflict_entry_count"],
     }

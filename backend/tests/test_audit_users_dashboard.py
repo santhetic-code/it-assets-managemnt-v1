@@ -403,3 +403,62 @@ def test_audit_client_origin_headers_and_export_anti_csv_injection(
 
     res_after = client.get("/api/v1/audit-logs?tingkat=Penting", headers=admin_h)
     assert any(i["aksi"] == "audit_diekspor" for i in res_after.json()["items"])
+
+
+def test_tahap4_dashboard_counts_all_categories_including_ram_and_ssd(
+    client: TestClient,
+    session: Session,
+) -> None:
+    """Tahap 4: Dashboard Aset per Kategori menghitung semua kategori termasuk RAM dan SSD/HDD."""
+    admin_h = _create_user_and_headers(session, "admin_dash_t4", UserRole.ADMINISTRATOR)
+
+    sample_categories = [
+        ("PC", "PC Operasional 1"),
+        ("Server", "Server Utama 1"),
+        ("Laptop", "Laptop IT 1"),
+        ("Monitor", "Monitor LG 24"),
+        ("Keyboard & Mouse", "KBM Logitech"),
+        ("SSD & HDD", "Samsung PM893 480GB"),
+        ("RAM", "Kingston 8GB DDR4"),
+        ("UPS", "UPS APC 650VA"),
+        ("AC", "AC Daikin 1PK"),
+        ("CCTV", "CCTV Hikvision"),
+        ("Kendaraan", "Honda Vario"),
+        ("Furnitur", "Meja Kerja"),
+        ("Jaringan", "MikroTik Core"),
+        ("Lainnya", "Obeng Set"),
+    ]
+    for kat, nama in sample_categories:
+        res = client.post(
+            "/api/v1/assets",
+            headers=admin_h,
+            json={
+                "nama_aset": nama,
+                "kategori": kat,
+                "lokasi": "Blok 14",
+                "status": "Aktif" if kat == "CCTV" else "Digunakan",
+            },
+        )
+        assert res.status_code == 201, f"Gagal membuat {kat}: {res.text}"
+
+    dash_res = client.get("/api/v1/dashboard", headers=admin_h)
+    assert dash_res.status_code == 200
+    dash = dash_res.json()
+
+    expected_total = len(sample_categories)
+    assert dash["kpis"]["total_assets"] == expected_total
+    fe_cats = dash["assets_by_category"]
+    assert sum(int(c["count"]) for c in fe_cats) == expected_total
+
+    names = {c["name"]: c["count"] for c in fe_cats}
+    assert names["RAM"] == 1
+    assert names["SSD & HDD"] == 1
+    assert names["Laptop"] == 1
+    assert names["AC"] == 1
+    assert names["CCTV"] == 1
+    assert names["Kendaraan"] == 1
+    assert names["Furnitur"] == 1
+    assert names["Jaringan"] == 1
+    assert names["Lainnya"] == 1
+    assert dash["kpis"]["category_counts"]["ram"] == 1
+    assert dash["kpis"]["category_counts"]["ssd-hdd"] == 1

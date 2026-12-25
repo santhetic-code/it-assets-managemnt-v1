@@ -755,15 +755,19 @@ class AssetPublic(BaseModel):
             tipe_memori=tipe_memori_val,
             jenis_aki=jenis_aki_val,
             id_pc_terhubung=id_pc_val,
-            terakhir_cleaning=str(
-                rel.get("last_maintenance_date")
-                or extra.get("terakhir_cleaning")
-                or "—"
+            terakhir_cleaning=format_date_id(
+                str(
+                    rel.get("last_maintenance_date")
+                    or extra.get("terakhir_cleaning")
+                    or ""
+                )
             ),
-            cleaning_berikutnya=str(
-                rel.get("next_maintenance_date")
-                or extra.get("cleaning_berikutnya")
-                or "—"
+            cleaning_berikutnya=format_date_id(
+                str(
+                    rel.get("next_maintenance_date")
+                    or extra.get("cleaning_berikutnya")
+                    or ""
+                )
             ),
             jenis_kendaraan=str(
                 extra.get("jenis_kendaraan")
@@ -784,15 +788,19 @@ class AssetPublic(BaseModel):
                 or (sn_val if sn_val != "-" else "—")
             ),
             masa_berlaku_pajak=pajak_disp,
-            terakhir_service=str(
-                rel.get("last_maintenance_date")
-                or extra.get("terakhir_service")
-                or "—"
+            terakhir_service=format_date_id(
+                str(
+                    rel.get("last_maintenance_date")
+                    or extra.get("terakhir_service")
+                    or ""
+                )
             ),
-            service_berikutnya=str(
-                rel.get("next_maintenance_date")
-                or extra.get("service_berikutnya")
-                or "—"
+            service_berikutnya=format_date_id(
+                str(
+                    rel.get("next_maintenance_date")
+                    or extra.get("service_berikutnya")
+                    or ""
+                )
             ),
             jenis_furnitur=str(
                 extra.get("jenis_furnitur")
@@ -814,7 +822,7 @@ class AssetPublic(BaseModel):
 
 
 class AssetPageResponse(BaseModel):
-    """Respons daftar aset berhalaman beserta tab_counts, category_counts, dan summary."""
+    """Respons daftar aset berhalaman beserta tab_counts, category_counts, summary, & KPI."""
 
     items: list[AssetPublic]
     total: int
@@ -825,3 +833,4 @@ class AssetPageResponse(BaseModel):
     group_counts: dict[str, int] = Field(default_factory=dict)
     subcategory_counts: dict[str, int] = Field(default_factory=dict)
     summary: dict[str, int]
+    category_kpi: dict[str, Any] = Field(default_factory=dict)

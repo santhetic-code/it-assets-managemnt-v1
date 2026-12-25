@@ -211,3 +211,62 @@ def test_dashboard_activity_failed_login_attribution() -> None:
         }
     )
     assert success is None
+
+
+@pytest.mark.anyio
+async def test_tahap4_dashboard_counts_all_categories_including_ram_and_ssd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tahap 4: Dashboard Aset per Kategori menghitung RAM, SSD & HDD, dan seluruh kategori."""
+    from copy import deepcopy
+
+    import itam_pro.config as frontend_config
+    import itam_pro.services.api_client as api_client_module
+    import itam_pro.states.dashboard_state as dashboard_state_module
+    from itam_pro.services.mock.seed import _PREFIX_COUNTERS, create_mock_assets
+    from itam_pro.states.dashboard_state import DashboardState
+
+    monkeypatch.setattr(frontend_config, "USE_MOCK", True)
+    monkeypatch.setattr(api_client_module, "USE_MOCK", True)
+    monkeypatch.setattr(dashboard_state_module, "USE_MOCK", True)
+
+    original_snapshot = deepcopy(MOCK_ASSETS)
+    original_counters = deepcopy(_PREFIX_COUNTERS)
+    try:
+        # 1. Data bawaan seed: total donut harus sama persis dengan len(MOCK_ASSETS)
+        base_metrics = calculate_dashboard_metrics()
+        base_cats = {c["name"]: c["count"] for c in base_metrics["assets_by_category"]}
+        assert sum(base_cats.values()) == len(MOCK_ASSETS)
+        assert base_cats.get("RAM", 0) >= 1
+        assert base_cats.get("SSD & HDD", 0) >= 1
+
+        # 2. Tambah aset di kategori umum lain & muat DashboardState
+        for kat, nama in [
+            ("Laptop", "Laptop Test"),
+            ("AC", "AC Test"),
+            ("CCTV", "CCTV Test"),
+            ("Jaringan", "Switch Test"),
+            ("Lainnya", "Obeng Test"),
+        ]:
+            create_mock_assets(
+                {
+                    "nama_aset": nama,
+                    "kategori": kat,
+                    "lokasi": "Blok 14",
+                    "status": "Aktif" if kat == "CCTV" else "Digunakan",
+                }
+            )
+
+        dash_state = DashboardState()
+        await dash_state.load_dashboard()
+
+        donut_sum = sum(int(item["value"]) for item in dash_state.category_assets)
+        assert donut_sum == len(MOCK_ASSETS)
+        donut_map = {item["name"]: item for item in dash_state.category_assets}
+        for expected_name in ("RAM", "SSD & HDD", "Laptop", "AC", "CCTV", "Jaringan", "Lainnya"):
+            assert expected_name in donut_map
+            assert "&" not in donut_map[expected_name]["href"]
+    finally:
+        MOCK_ASSETS[:] = original_snapshot
+        _PREFIX_COUNTERS.clear()
+        _PREFIX_COUNTERS.update(original_counters)

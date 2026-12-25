@@ -712,3 +712,343 @@ def test_tahap3_location_alias_and_status_filters(
     )
     assert res_unused.json()["total"] == 1
     assert res_unused.json()["items"][0]["id_aset"] == r_gud.json()["id_aset"]
+
+
+def test_tahap4_kpi_and_csv_more_than_10_items_per_category(
+    client: TestClient,
+    session: Session,
+) -> None:
+    """Tahap 4 (API): >10 data per kategori -> KPI independen halaman/filter & CSV penuh."""
+    import csv
+    import io
+    from datetime import date, timedelta
+
+    headers = _auth_headers(session, "admin_t4", UserRole.ADMINISTRATOR)
+    today = date.today()
+
+    def _parse_csv_response(resp) -> tuple[list[str], list[list[str]]]:
+        assert resp.status_code == 200
+        text = resp.content.decode("utf-8-sig")
+        rows = list(csv.reader(io.StringIO(text)))
+        return rows[0], rows[1:]
+
+    # 1. Laptop (12 unit tersebar di Blok 12, Blok 13, Blok 14)
+    for i in range(1, 13):
+        lok = ["Blok 12", "Blok 13", "Blok 14"][(i - 1) % 3]
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Laptop Unit {i}",
+                "kategori": "Laptop",
+                "lokasi": lok,
+                "digunakan_oleh": f"User Laptop {i}",
+                "attributes": {"os": "Windows 11 Pro", "merk": "ThinkPad"},
+            },
+        )
+        assert r.status_code == 201
+
+    res_ltp = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "laptop", "page": 1, "page_size": 10},
+    )
+    assert res_ltp.status_code == 200
+    body_ltp = res_ltp.json()
+    assert len(body_ltp["items"]) == 10
+    assert body_ltp["total"] == 12
+    kpi_ltp = body_ltp["category_kpi"]
+    assert kpi_ltp["hero_val"] == "12"
+    assert kpi_ltp["c1_val"] == "12"
+    assert kpi_ltp["c2_val"] == "Blok 12, Blok 13 & Blok 14"
+
+    # KPI tidak berubah saat pencarian atau filter lokasi aktif
+    res_ltp_filtered = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "laptop", "lokasi": "Blok 12", "search": "TidakAda"},
+    )
+    assert res_ltp_filtered.json()["total"] == 0
+    assert res_ltp_filtered.json()["category_kpi"]["hero_val"] == "12"
+    assert res_ltp_filtered.json()["category_kpi"]["c2_val"] == "Blok 12, Blok 13 & Blok 14"
+
+    hdr_ltp, rows_ltp = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "laptop"})
+    )
+    assert "ID ASET LAPTOP" in hdr_ltp and "MERK LAPTOP" in hdr_ltp
+    assert len(rows_ltp) == 12
+
+    _, rows_ltp_b12 = _parse_csv_response(
+        client.get(
+            "/api/v1/assets/export/csv",
+            headers=headers,
+            params={"category": "laptop", "lokasi": "Blok 12"},
+        )
+    )
+    assert len(rows_ltp_b12) == 4
+
+    # 2. Monitor (12 unit: 8 Digunakan, 4 Tidak Digunakan; HDMI=11 dominan, VGA=6)
+    for i in range(1, 13):
+        is_used = i <= 8
+        ports = ["HDMI", "VGA"] if i <= 5 else (["HDMI"] if i <= 11 else ["VGA"])
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f'Monitor {i} 24"',
+                "kategori": "Monitor",
+                "lokasi": "Blok 14",
+                "status": "Digunakan" if is_used else "Tidak Digunakan",
+                "digunakan_oleh": f"PC-{i:03d}" if is_used else "",
+                "attributes": {"merk": "LG", "ukuran_layar": "24", "konektivitas": ports},
+            },
+        )
+        assert r.status_code == 201
+
+    res_mon = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "monitor", "tab": "Digunakan", "page": 1, "page_size": 10},
+    )
+    kpi_mon = res_mon.json()["category_kpi"]
+    assert kpi_mon["hero_val"] == "12"
+    assert kpi_mon["c1_val"] == "8"
+    assert kpi_mon["c2_val"] == "4"
+    assert kpi_mon["c3_label"] == "KONEKTIVITAS UTAMA"
+    assert kpi_mon["c3_val"] == "11"
+    assert "HDMI" in kpi_mon["c3_sub"]
+
+    hdr_mon, rows_mon = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "monitor"})
+    )
+    assert "ID ASET MONITOR" in hdr_mon and "KONEKTIVITAS" in hdr_mon
+    assert len(rows_mon) == 12
+
+    # 3. AC (12 unit: 2 terlambat < today, 3 segera 0..14 hari, 7 aman > 14 hari)
+    ac_offsets = [-5, -1, 0, 7, 14, 15, 20, 30, 40, 50, 60, 90]
+    for idx, offset in enumerate(ac_offsets, start=1):
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"AC Daikin {idx}",
+                "kategori": "AC",
+                "lokasi": "Blok 14",
+                "attributes": {
+                    "merk": "Daikin",
+                    "ruangan": f"Ruang {idx}",
+                    "terakhir_cleaning": (today - timedelta(days=90)).isoformat(),
+                    "cleaning_berikutnya": (today + timedelta(days=offset)).isoformat(),
+                },
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_ac = client.get(
+        "/api/v1/assets", headers=headers, params={"category": "ac", "page": 1, "page_size": 10}
+    ).json()["category_kpi"]
+    assert kpi_ac["hero_val"] == "12"
+    assert kpi_ac["c1_val"] == "3"
+    assert kpi_ac["c2_val"] == "2"
+    assert kpi_ac["c2_val_tone"] == "danger"
+
+    hdr_ac, rows_ac = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "ac"})
+    )
+    assert "MERK AC" in hdr_ac and "CLEANING BERIKUTNYA" in hdr_ac
+    assert len(rows_ac) == 12
+
+    # 4. CCTV (12 unit: 7 Aktif, 3 Perbaikan, 2 Rusak)
+    cctv_statuses = ["Aktif"] * 7 + ["Perbaikan"] * 3 + ["Rusak"] * 2
+    for idx, st in enumerate(cctv_statuses, start=1):
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"CCTV {idx}",
+                "kategori": "CCTV",
+                "lokasi": "Ruko Konter",
+                "status": st,
+                "attributes": {"merk": "Hikvision", "ruangan": f"Titik {idx}"},
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_cctv = client.get(
+        "/api/v1/assets", headers=headers, params={"category": "cctv", "page": 1, "page_size": 10}
+    ).json()["category_kpi"]
+    assert kpi_cctv["hero_val"] == "12"
+    assert kpi_cctv["c1_val"] == "7"
+    assert kpi_cctv["c2_val"] == "3"
+    assert kpi_cctv["c3_val"] == "2"
+    assert kpi_cctv["c3_val_tone"] == "danger"
+
+    hdr_cctv, rows_cctv = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "cctv"})
+    )
+    assert "MERK CCTV" in hdr_cctv and "STATUS" in hdr_cctv
+    assert len(rows_cctv) == 12
+
+    # 5. Kendaraan (12 unit: pajak terdekat di item ke-12 via pajak_5tahunan = 15 hari lagi)
+    for i in range(1, 13):
+        p1 = (today + timedelta(days=120 + i)).isoformat()
+        p5 = (
+            (today + timedelta(days=15)).isoformat()
+            if i == 12
+            else (today + timedelta(days=300)).isoformat()
+        )
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Kendaraan {i}",
+                "kategori": "Kendaraan",
+                "lokasi": "Blok 12",
+                "attributes": {
+                    "jenis_kendaraan": "Motor",
+                    "merk_tipe": f"Honda Beat {i}",
+                    "plat_nomor": f"R {1000 + i} AB",
+                    "pajak_tahunan": p1,
+                    "pajak_5tahunan": p5,
+                    "terakhir_service": (today - timedelta(days=20 - (i % 5))).isoformat(),
+                    "service_berikutnya": (today + timedelta(days=40 + i)).isoformat(),
+                },
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_knd = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "kendaraan", "page": 1, "page_size": 10},
+    ).json()["category_kpi"]
+    assert kpi_knd["hero_val"] == "12"
+    assert kpi_knd["count"] == 3
+    assert kpi_knd["c1_val"] == "15 Hari Lagi"
+    assert kpi_knd["c1_val_tone"] == "danger"
+    assert "R 1012 AB" in kpi_knd["c1_sub"]
+    assert kpi_knd["c2_label"] == "JADWAL SERVICE BERIKUTNYA"
+    assert kpi_knd["c2_val"] != "—"
+    assert kpi_knd["c3_label"] == "TERAKHIR SERVICE"
+    assert kpi_knd["c3_val"] != "—"
+
+    hdr_knd, rows_knd = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "kendaraan"})
+    )
+    assert "PLAT NOMOR" in hdr_knd and "TERAKHIR SERVICE" in hdr_knd
+    assert len(rows_knd) == 12
+
+    # 6. Furnitur (12 unit: 6 Baik, 4 Rusak Ringan, 2 Rusak Berat)
+    fur_conds = ["Baik"] * 6 + ["Rusak Ringan"] * 4 + ["Rusak Berat"] * 2
+    for idx, cond in enumerate(fur_conds, start=1):
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Kursi {idx}",
+                "kategori": "Furnitur",
+                "lokasi": "Blok 13",
+                "status": "Digunakan" if idx <= 9 else "Tidak Digunakan",
+                "kondisi": cond,
+                "attributes": {"jenis_furnitur": "Kursi"},
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_fur = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "furnitur", "page": 1, "page_size": 10},
+    ).json()["category_kpi"]
+    assert kpi_fur["hero_val"] == "12"
+    assert kpi_fur["c1_val"] == "6"
+    assert "50%" in kpi_fur["c1_sub"]
+    assert kpi_fur["c2_label"] == "PERLU PERBAIKAN / GANTI"
+    assert kpi_fur["c2_val"] == "6"
+    assert kpi_fur["c2_val_tone"] == "danger"
+
+    hdr_fur, rows_fur = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "furnitur"})
+    )
+    assert "JENIS FURNITUR" in hdr_fur and "KONDISI" in hdr_fur
+    assert len(rows_fur) == 12
+
+    # 7. Jaringan (12 unit: 9 ber-IP, 3 tiap lokasi Blok 12/13/14/Ruko, 5 di Rak Server)
+    for i in range(1, 13):
+        lok = ["Blok 12", "Blok 13", "Blok 14", "Ruko Konter"][(i - 1) % 4]
+        ruang = "Rak Server Utama" if i <= 5 else f"Plafon Area {i}"
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Switch {i}",
+                "kategori": "Jaringan",
+                "lokasi": lok,
+                "attributes": {
+                    "jenis_perangkat": "Switch",
+                    "merk_tipe": f"TP-Link SG-{i}",
+                    "ip_ssid": f"192.168.1.{100 + i}" if i <= 9 else "",
+                    "ruangan": ruang,
+                },
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_net = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "jaringan", "page": 1, "page_size": 10},
+    ).json()["category_kpi"]
+    assert kpi_net["hero_val"] == "12"
+    assert kpi_net["count"] == 3
+    assert kpi_net["c1_val"] == "9"
+    assert kpi_net["c2_label"] == "SEBARAN AREA GEDUNG"
+    assert kpi_net["c2_val"] == "9 Gedung · 3 Ruko"
+    assert kpi_net["c3_label"] == "TITIK PENEMPATAN UTAMA"
+    assert kpi_net["c3_val"] == "5"
+
+    hdr_net, rows_net = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "jaringan"})
+    )
+    assert "JENIS PERANGKAT" in hdr_net and "RUANGAN / TITIK PENEMPATAN" in hdr_net
+    assert len(rows_net) == 12
+
+    # 8. Lainnya (12 unit across 3 kategori kustom: Obeng, Tangga, Bor -> terbaru Bor)
+    custom_cats = ["Obeng"] * 5 + ["Tangga"] * 4 + ["Bor"] * 3
+    for idx, ck in enumerate(custom_cats, start=1):
+        r = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "nama_aset": f"Barang Kustom {idx}",
+                "kategori": "Lainnya",
+                "lokasi": "Blok 12",
+                "catatan": f"Catatan {idx}" if idx <= 10 else "",
+                "attributes": {
+                    "kategori_kustom": ck,
+                    "ringkasan_kolom_kustom": f"Harga: Rp {idx * 10000}",
+                },
+            },
+        )
+        assert r.status_code == 201
+
+    kpi_oth = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "lainnya", "page": 1, "page_size": 10},
+    ).json()["category_kpi"]
+    assert kpi_oth["hero_label"] == "TOTAL KATEGORI KUSTOM"
+    assert kpi_oth["hero_val"] == "3"
+    assert kpi_oth["count"] == 3
+    assert kpi_oth["c1_label"] == "TOTAL KESELURUHAN ITEM"
+    assert kpi_oth["c1_val"] == "12"
+    assert kpi_oth["c2_label"] == "KATEGORI TERBARU"
+    assert kpi_oth["c2_val"] == "Bor"
+    assert kpi_oth["c3_label"] == "KELENGKAPAN DATA"
+    assert kpi_oth["c3_val"] == "12"
+
+    hdr_oth, rows_oth = _parse_csv_response(
+        client.get("/api/v1/assets/export/csv", headers=headers, params={"category": "lainnya"})
+    )
+    assert "TABEL / KATEGORI KUSTOM" in hdr_oth and "DATA KOLOM KUSTOM" in hdr_oth
+    assert len(rows_oth) == 12

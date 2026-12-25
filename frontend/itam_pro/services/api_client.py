@@ -60,6 +60,7 @@ from itam_pro.services.mock.maintenance_mock import (
 from itam_pro.services.mock.seed import (
     create_mock_assets,
     delete_mock_asset,
+    export_mock_assets_csv,
     find_sn_duplicate,
     get_mock_category_counts,
     get_mock_computer_ids,
@@ -790,6 +791,50 @@ class APIClient:
             return response  # type: ignore[return-value]
         except ServiceUnavailableError:
             return query_mock_assets(filters=filters, page=page, page_size=page_size)
+
+    async def export_assets_csv(
+        self,
+        filters: dict[str, Any],
+        token: str | None = None,
+    ) -> tuple[bytes, str]:
+        """Export seluruh baris aset sesuai filter aktif dengan kolom khusus kategori."""
+        if USE_MOCK:
+            return export_mock_assets_csv(filters=filters)
+
+        clean_filters = dict(filters)
+        attr_filters = clean_filters.pop("attr_filters", None)
+        params: dict[str, Any] = {
+            k: v
+            for k, v in clean_filters.items()
+            if v is not None and str(v).strip() != ""
+        }
+        if isinstance(attr_filters, dict):
+            for k, v in attr_filters.items():
+                if v and str(v).strip() not in ("", "Semua"):
+                    params[f"attr_{k}"] = v
+
+        slug = str(clean_filters.get("category") or clean_filters.get("slug") or "").strip().lower()
+        file_suffix = slug.replace("-", "_") if slug else "semua"
+        filename = f"Export_Aset_{file_suffix}_ITAM_Pro.csv"
+
+        client = self._get_client()
+        headers = self._build_headers(token=token, accept="text/csv")
+        try:
+            response = await client.request(
+                method="GET",
+                url="/api/v1/assets/export/csv",
+                headers=headers,
+                params=params,
+            )
+            response.raise_for_status()
+            return response.content, filename
+        except (
+            ServiceUnavailableError,
+            httpx.ConnectError,
+            httpx.TimeoutException,
+            httpx.RequestError,
+        ):
+            return export_mock_assets_csv(filters=filters)
 
     async def create_assets(
         self,

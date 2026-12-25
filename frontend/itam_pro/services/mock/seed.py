@@ -5,6 +5,7 @@ dan `parent_asset_id`.
 """
 
 import csv
+import io
 import os
 from copy import deepcopy
 from datetime import date, datetime
@@ -997,6 +998,959 @@ def _is_warranty_expiring(asset: dict[str, Any], days: int = 30) -> bool:
     return 0 <= (due - date.today()).days <= days
 
 
+_MONTH_NAME_TO_NUM: dict[str, int] = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "mei": 5,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "agu": 8,
+    "ags": 8,
+    "aug": 8,
+    "sep": 9,
+    "okt": 10,
+    "oct": 10,
+    "nov": 11,
+    "des": 12,
+    "dec": 12,
+}
+
+
+def _parse_date_value(raw: Any) -> date | None:
+    """Parse tanggal dari date, ISO YYYY-MM-DD, atau DD MMM YYYY."""
+    if raw is None:
+        return None
+    if isinstance(raw, date):
+        return raw
+    text = str(raw).strip()
+    if not text or text in ("-", "—"):
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        pass
+    parts = text.split()
+    if len(parts) == 3:
+        try:
+            day = int(parts[0])
+            month = _MONTH_NAME_TO_NUM.get(parts[1][:3].lower())
+            year = int(parts[2])
+            if month:
+                return date(year, month, day)
+        except ValueError:
+            return None
+    return None
+
+
+def _clean_kpi_text(val: Any) -> str:
+    s = str(val or "").strip()
+    return "" if s in ("-", "—") else s
+
+
+def _format_location_names(locations: set[str]) -> str:
+    """Format himpunan nama blok menjadi teks alami (mis. 'Blok 12 & Blok 14')."""
+    order = {"Blok 12": 1, "Blok 13": 2, "Blok 14": 3, "Ruko Konter": 4}
+    cleaned = sorted(
+        {loc.strip() for loc in locations if loc and loc.strip() not in ("", "-", "—")},
+        key=lambda x: (order.get(x, 99), x.lower()),
+    )
+    if not cleaned:
+        return "—"
+    if len(cleaned) == 1:
+        return cleaned[0]
+    if len(cleaned) == 2:
+        return f"{cleaned[0]} & {cleaned[1]}"
+    return f"{', '.join(cleaned[:-1])} & {cleaned[-1]}"
+
+
+def _get_mock_maintenance_dates(
+    asset_ids: set[str],
+) -> tuple[dict[str, date], dict[str, date], set[str]]:
+    """Ambil tanggal terakhir & jadwal berikutnya dari mock Maintenance untuk AC & Kendaraan."""
+    if not asset_ids:
+        return {}, {}, set()
+    try:
+        from itam_pro.services.mock.maintenance_mock import (
+            MOCK_MAINTENANCE_LOGS,
+            MOCK_MAINTENANCE_PLANS,
+        )
+    except Exception:
+        return {}, {}, set()
+
+    last_map: dict[str, date] = {}
+    next_map: dict[str, date] = {}
+    has_any: set[str] = set()
+    for plan in MOCK_MAINTENANCE_PLANS:
+        aid = str(plan.get("objek_asset_id") or "").strip().upper()
+        if aid not in asset_ids:
+            continue
+        has_any.add(aid)
+        nxt = _parse_date_value(plan.get("jadwal_berikutnya"))
+        if nxt is not None and (aid not in next_map or nxt < next_map[aid]):
+            next_map[aid] = nxt
+        lst = _parse_date_value(
+            plan.get("terakhir_dikerjakan")
+            or plan.get("terakhir_tanggal")
+            or plan.get("tanggal_terakhir")
+        )
+        if lst is not None and (aid not in last_map or lst > last_map[aid]):
+            last_map[aid] = lst
+    for log in MOCK_MAINTENANCE_LOGS:
+        aid = str(log.get("objek_asset_id") or "").strip().upper()
+        if aid not in asset_ids:
+            continue
+        has_any.add(aid)
+        lst = _parse_date_value(
+            log.get("tanggal_selesai")
+            or log.get("tanggal")
+            or log.get("tgl_selesai")
+        )
+        if lst is not None and (aid not in last_map or lst > last_map[aid]):
+            last_map[aid] = lst
+    return last_map, next_map, has_any
+
+
+def compute_mock_category_kpi(
+    slug: str,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Hitung KPI Cards untuk 13 menu aset dari SELURUH data kategori (tanpa filter/paginasi)."""
+    clean_slug = (slug or "").strip().lower()
+    cfg = get_config_by_slug(clean_slug) if clean_slug else None
+    if not cfg:
+        return {"count": 0}
+
+    ref_today = today or date.today()
+    included = set(cfg["included_categories"])
+    base_items = [flatten_asset_row(a) for a in MOCK_ASSETS if a.get("kategori") in included]
+    total = len(base_items)
+
+    if clean_slug == "komputer":
+        ops = sum(1 for r in base_items if r.get("jenis") == "Operasional")
+        srv = sum(1 for r in base_items if r.get("jenis") == "Server")
+        bkp = sum(1 for r in base_items if r.get("jenis") == "Backup")
+        pct = round((ops / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL UNIT KOMPUTER",
+            "hero_val": str(total),
+            "hero_sub": "seluruh PC, Server & Backup",
+            "hero_pct": pct,
+            "hero_pct_cap": "operasional",
+            "hero_link": "Lihat semua PC →",
+            "count": 3,
+            "c1_label": "PC OPERASIONAL",
+            "c1_val": str(ops),
+            "c1_sub": "digunakan kerja harian",
+            "c1_val_tone": "default",
+            "c2_label": "UNIT SERVER",
+            "c2_val": str(srv),
+            "c2_sub": "server fisik aktif",
+            "c2_val_tone": "default",
+            "c3_label": "TOTAL PC BACKUP",
+            "c3_val": str(bkp),
+            "c3_sub": "unit cadangan siap pakai",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "laptop":
+        users: list[str] = []
+        seen_users: set[str] = set()
+        locs: set[str] = set()
+        for r in base_items:
+            u = _clean_kpi_text(r.get("digunakan_oleh"))
+            if u and u.lower() not in seen_users:
+                seen_users.add(u.lower())
+                users.append(u)
+            loc = normalize_mock_location(r.get("lokasi"))
+            if _clean_kpi_text(loc):
+                locs.add(loc)
+        pct = round((len(users) / total) * 100) if total > 0 else 0
+        if not users:
+            user_sub = "belum ada pemegang"
+        elif len(users) <= 3:
+            user_sub = ", ".join(users)
+        else:
+            user_sub = f"{', '.join(users[:3])} +{len(users) - 3} lainnya"
+        loc_display = _format_location_names(locs)
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL UNIT",
+            "hero_val": str(total),
+            "hero_sub": "unit laptop terdaftar",
+            "hero_pct": pct,
+            "hero_pct_cap": "aktif",
+            "hero_link": "Lihat semua Laptop →",
+            "count": 2,
+            "c1_label": "PENGGUNA AKTIF",
+            "c1_val": str(len(users)),
+            "c1_sub": user_sub,
+            "c1_val_tone": "default",
+            "c2_label": "LOKASI PENEMPATAN",
+            "c2_val": loc_display,
+            "c2_sub": f"{len(locs)} area blok" if locs else "belum ada lokasi",
+            "c2_val_tone": "default",
+            "c3_label": "",
+            "c3_val": "",
+            "c3_sub": "",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "monitor":
+        used = sum(1 for r in base_items if str(r.get("status", "")).lower() == "digunakan")
+        bkp = total - used
+        pct = round((used / total) * 100) if total > 0 else 0
+        port_counts: dict[str, int] = {}
+        for r in base_items:
+            raw_kon = r.get("konektivitas")
+            ports = list(raw_kon) if isinstance(raw_kon, list) else []
+            unique_ports = {
+                str(x).strip().upper(): str(x).strip() for x in ports if str(x).strip()
+            }
+            for p in unique_ports.values():
+                p_norm = "HDMI" if p.upper() == "HDMI" else p
+                port_counts[p_norm] = port_counts.get(p_norm, 0) + 1
+        port_priority = {"HDMI": 0, "VGA": 1, "DVI": 2, "DisplayPort": 3, "USB-C": 4}
+        if port_counts:
+            top_port, top_cnt = sorted(
+                port_counts.items(),
+                key=lambda kv: (-kv[1], port_priority.get(kv[0], 99), kv[0]),
+            )[0]
+            kon_sub = f"mendukung {top_port}"
+        else:
+            top_cnt = 0
+            kon_sub = "belum ada data port"
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL MONITOR",
+            "hero_val": str(total),
+            "hero_sub": "keseluruhan unit monitor",
+            "hero_pct": pct,
+            "hero_pct_cap": "digunakan",
+            "hero_link": "Lihat semua Monitor →",
+            "count": 3,
+            "c1_label": "MONITOR DIGUNAKAN",
+            "c1_val": str(used),
+            "c1_sub": "status Digunakan",
+            "c1_val_tone": "default",
+            "c2_label": "STOK BACKUP",
+            "c2_val": str(bkp),
+            "c2_sub": "tidak digunakan / backup",
+            "c2_val_tone": "default",
+            "c3_label": "KONEKTIVITAS UTAMA",
+            "c3_val": str(top_cnt),
+            "c3_sub": kon_sub,
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug in ("keyboard-mouse", "ssd-hdd", "ram", "ups"):
+        used = sum(1 for r in base_items if str(r.get("status", "")).lower() == "digunakan")
+        bkp = total - used
+        pct = round((used / total) * 100) if total > 0 else 0
+        cfg_map = {
+            "keyboard-mouse": (
+                "TOTAL PERANGKAT",
+                "set/unit Keyboard & Mouse",
+                "digunakan",
+                "Lihat semua KBM →",
+                "SEDANG DIGUNAKAN",
+                "berstatus Digunakan",
+                "STOK BACKUP",
+                "cadangan pergantian cepat",
+            ),
+            "ssd-hdd": (
+                "TOTAL PENYIMPANAN",
+                "total unit penyimpanan",
+                "terpasang",
+                "Lihat semua Penyimpanan →",
+                "TERPASANG DI PC",
+                "terhubung ke ID Komputer",
+                "STOK BACKUP (KOSONG)",
+                "tersedia di blok / gudang",
+            ),
+            "ram": (
+                "TOTAL KEPING RAM",
+                "keseluruhan keping terdaftar",
+                "terpasang",
+                "Lihat semua RAM →",
+                "RAM TERPASANG",
+                "berstatus Digunakan pada PC",
+                "STOK BACKUP",
+                "tidak digunakan / backup",
+            ),
+            "ups": (
+                "TOTAL UNIT UPS",
+                "keseluruhan perangkat UPS",
+                "aktif",
+                "Lihat semua UPS →",
+                "UPS AKTIF (TERHUBUNG PC)",
+                "berstatus Digunakan",
+                "STOK UPS BACKUP",
+                "tidak digunakan / backup",
+            ),
+        }
+        hl, hs, hpc, hlnk, c1l, c1s, c2l, c2s = cfg_map[clean_slug]
+        return {
+            "slug": clean_slug,
+            "hero_label": hl,
+            "hero_val": str(total),
+            "hero_sub": hs,
+            "hero_pct": pct,
+            "hero_pct_cap": hpc,
+            "hero_link": hlnk,
+            "count": 2,
+            "c1_label": c1l,
+            "c1_val": str(used),
+            "c1_sub": c1s,
+            "c1_val_tone": "default",
+            "c2_label": c2l,
+            "c2_val": str(bkp),
+            "c2_sub": c2s,
+            "c2_val_tone": "default",
+            "c3_label": "",
+            "c3_val": "",
+            "c3_sub": "",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "ac":
+        tags = {str(r.get("id_aset", "")).strip().upper() for r in base_items if r.get("id_aset")}
+        _, next_maint_map, has_maint_set = _get_mock_maintenance_dates(tags)
+        soon = 0
+        overdue = 0
+        for r in base_items:
+            tag_u = str(r.get("id_aset", "")).strip().upper()
+            attrs = r.get("attributes") or {}
+            next_dt = (
+                next_maint_map.get(tag_u)
+                if tag_u in has_maint_set
+                else _parse_date_value(
+                    attrs.get("cleaning_berikutnya") or r.get("cleaning_berikutnya")
+                )
+            )
+            if next_dt is None:
+                continue
+            diff = (next_dt - ref_today).days
+            if diff < 0:
+                overdue += 1
+            elif 0 <= diff <= 14:
+                soon += 1
+        on_track_pct = round(((total - overdue) / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL UNIT AC",
+            "hero_val": str(total),
+            "hero_sub": "seluruh gedung / ruko",
+            "hero_pct": on_track_pct,
+            "hero_pct_cap": "tepat jadwal",
+            "hero_link": "Lihat semua AC →",
+            "count": 2,
+            "c1_label": "PERLU CLEANING SEGERA",
+            "c1_val": str(soon),
+            "c1_sub": "jatuh tempo 0-14 hari",
+            "c1_val_tone": "warning" if soon > 0 else "default",
+            "c2_label": "TERLAMBAT CLEANING (OVERDUE)",
+            "c2_val": str(overdue),
+            "c2_sub": "melewati jadwal cleaning",
+            "c2_val_tone": "danger" if overdue > 0 else "default",
+            "c3_label": "",
+            "c3_val": "",
+            "c3_sub": "",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "cctv":
+        aktif = 0
+        perbaikan = 0
+        rusak = 0
+        for r in base_items:
+            st_low = str(r.get("status", "")).strip().lower()
+            if st_low in ("aktif", "digunakan"):
+                aktif += 1
+            elif "perbaikan" in st_low:
+                perbaikan += 1
+            elif "rusak" in st_low:
+                rusak += 1
+        pct = round((aktif / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL KAMERA CCTV",
+            "hero_val": str(total),
+            "hero_sub": "titik kamera terdaftar",
+            "hero_pct": pct,
+            "hero_pct_cap": "aktif",
+            "hero_link": "Lihat semua CCTV →",
+            "count": 3,
+            "c1_label": "STATUS AKTIF",
+            "c1_val": str(aktif),
+            "c1_sub": "beroperasi normal",
+            "c1_val_tone": "default",
+            "c2_label": "DALAM PERBAIKAN",
+            "c2_val": str(perbaikan),
+            "c2_sub": "sedang ditangani",
+            "c2_val_tone": "warning" if perbaikan > 0 else "default",
+            "c3_label": "STATUS RUSAK",
+            "c3_val": str(rusak),
+            "c3_sub": "prioritas penanganan",
+            "c3_val_tone": "danger" if rusak > 0 else "default",
+        }
+
+    if clean_slug == "kendaraan":
+        tags = {str(r.get("id_aset", "")).strip().upper() for r in base_items if r.get("id_aset")}
+        last_maint_map, next_maint_map, has_maint_set = _get_mock_maintenance_dates(tags)
+        tax_candidates: list[tuple[date, str, str]] = []
+        next_srv_candidates: list[tuple[date, str]] = []
+        last_srv_candidates: list[tuple[date, str]] = []
+        safe_tax_units = 0
+
+        for r in base_items:
+            tag_u = str(r.get("id_aset", "")).strip().upper()
+            attrs = r.get("attributes") or {}
+            plat = (
+                _clean_kpi_text(attrs.get("plat_nomor") or attrs.get("nomor_polisi"))
+                or _clean_kpi_text(r.get("plat_nomor"))
+                or _clean_kpi_text(r.get("sn_pid"))
+                or str(r.get("id_aset", ""))
+            )
+            dt_1 = _parse_date_value(attrs.get("pajak_tahunan") or attrs.get("masa_pajak"))
+            dt_5 = _parse_date_value(attrs.get("pajak_5tahunan") or attrs.get("masa_stnk"))
+            unit_taxes: list[date] = []
+            if dt_1 is not None:
+                tax_candidates.append((dt_1, plat, "Tahunan"))
+                unit_taxes.append(dt_1)
+            if dt_5 is not None:
+                tax_candidates.append((dt_5, plat, "5 Tahunan"))
+                unit_taxes.append(dt_5)
+            if not unit_taxes or min((d - ref_today).days for d in unit_taxes) > 30:
+                safe_tax_units += 1
+
+            next_srv = (
+                next_maint_map.get(tag_u)
+                if tag_u in has_maint_set
+                else _parse_date_value(
+                    attrs.get("service_berikutnya") or r.get("service_berikutnya")
+                )
+            )
+            last_srv = (
+                last_maint_map.get(tag_u)
+                if tag_u in has_maint_set
+                else _parse_date_value(attrs.get("terakhir_service") or r.get("terakhir_service"))
+            )
+            if next_srv is not None:
+                next_srv_candidates.append((next_srv, plat))
+            if last_srv is not None:
+                last_srv_candidates.append((last_srv, plat))
+
+        if tax_candidates:
+            tax_candidates.sort(key=lambda t: (t[0], t[1]))
+            nearest_dt, nearest_plat, nearest_kind = tax_candidates[0]
+            diff = (nearest_dt - ref_today).days
+            if diff < 0:
+                tax_val = f"Terlambat {abs(diff)} Hari"
+                tax_tone = "danger"
+            elif diff == 0:
+                tax_val = "Jatuh Tempo Hari Ini"
+                tax_tone = "danger"
+            elif diff <= 30:
+                tax_val = f"{diff} Hari Lagi"
+                tax_tone = "danger"
+            else:
+                tax_val = f"Aman {diff} Hari Lagi"
+                tax_tone = "default"
+            tax_date_label = format_tanggal_id(nearest_dt.isoformat())
+            tax_sub = f"{nearest_plat} · {nearest_kind} ({tax_date_label})"
+        else:
+            tax_val = "—"
+            tax_sub = "belum ada data pajak"
+            tax_tone = "default"
+
+        if next_srv_candidates:
+            next_srv_candidates.sort(key=lambda t: (t[0], t[1]))
+            ns_dt, ns_plat = next_srv_candidates[0]
+            ns_val = format_tanggal_id(ns_dt.isoformat())
+            ns_sub = f"{ns_plat} · bengkel berikutnya"
+            ns_tone = "danger" if ns_dt < ref_today else "default"
+        else:
+            ns_val = "—"
+            ns_sub = "bengkel berikutnya"
+            ns_tone = "default"
+
+        if last_srv_candidates:
+            last_srv_candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
+            ls_dt, ls_plat = last_srv_candidates[0]
+            ls_val = format_tanggal_id(ls_dt.isoformat())
+            ls_sub = f"{ls_plat} · terakhir masuk bengkel"
+        else:
+            ls_val = "—"
+            ls_sub = "terakhir masuk bengkel"
+
+        pct = round((safe_tax_units / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL KENDARAAN",
+            "hero_val": str(total),
+            "hero_sub": "mobil & motor operasional",
+            "hero_pct": pct,
+            "hero_pct_cap": "pajak aman",
+            "hero_link": "Lihat semua Kendaraan →",
+            "count": 3,
+            "c1_label": "STATUS PAJAK",
+            "c1_val": tax_val,
+            "c1_sub": tax_sub,
+            "c1_val_tone": tax_tone,
+            "c2_label": "JADWAL SERVICE BERIKUTNYA",
+            "c2_val": ns_val,
+            "c2_sub": ns_sub,
+            "c2_val_tone": ns_tone,
+            "c3_label": "TERAKHIR SERVICE",
+            "c3_val": ls_val,
+            "c3_sub": ls_sub,
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "furnitur":
+        baik = 0
+        rusak_ringan = 0
+        rusak_berat = 0
+        for r in base_items:
+            kd_low = str(r.get("kondisi", "")).strip().lower()
+            if kd_low in ("baik", "baru", "normal"):
+                baik += 1
+            elif kd_low == "rusak ringan" or kd_low == "perlu servis":
+                rusak_ringan += 1
+            elif "rusak" in kd_low:
+                rusak_berat += 1
+        rusak_total = rusak_ringan + rusak_berat
+        pct = round((baik / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL FURNITUR",
+            "hero_val": str(total),
+            "hero_sub": "Meja, Kursi & Lemari",
+            "hero_pct": pct,
+            "hero_pct_cap": "kondisi baik",
+            "hero_link": "Lihat semua Furnitur →",
+            "count": 2,
+            "c1_label": "KONDISI BAIK",
+            "c1_val": str(baik),
+            "c1_sub": f"{pct}% layak pakai",
+            "c1_val_tone": "default",
+            "c2_label": "PERLU PERBAIKAN / GANTI",
+            "c2_val": str(rusak_total),
+            "c2_sub": f"{rusak_ringan} rusak ringan · {rusak_berat} rusak berat",
+            "c2_val_tone": (
+                "danger"
+                if rusak_berat > 0
+                else ("warning" if rusak_ringan > 0 else "default")
+            ),
+            "c3_label": "",
+            "c3_val": "",
+            "c3_sub": "",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "jaringan":
+        with_ip = 0
+        b12 = 0
+        b13 = 0
+        b14 = 0
+        ruko = 0
+        rak_server = 0
+        for r in base_items:
+            if _clean_kpi_text(r.get("ip_ssid")):
+                with_ip += 1
+            loc = normalize_mock_location(r.get("lokasi"))
+            if loc == "Blok 12":
+                b12 += 1
+            elif loc == "Blok 13":
+                b13 += 1
+            elif loc == "Blok 14":
+                b14 += 1
+            elif loc == "Ruko Konter" or "ruko" in loc.lower():
+                ruko += 1
+            ruangan = _clean_kpi_text(r.get("ruangan"))
+            if "rak server" in ruangan.lower():
+                rak_server += 1
+        gedung = b12 + b13 + b14
+        pct = round((with_ip / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL PERANGKAT JARINGAN",
+            "hero_val": str(total),
+            "hero_sub": "router, switch & access point",
+            "hero_pct": pct,
+            "hero_pct_cap": "ber-IP",
+            "hero_link": "Lihat semua Jaringan →",
+            "count": 3,
+            "c1_label": "MEMILIKI IP / SSID",
+            "c1_val": str(with_ip),
+            "c1_sub": "dikonfigurasi aktif",
+            "c1_val_tone": "default",
+            "c2_label": "SEBARAN AREA GEDUNG",
+            "c2_val": f"{gedung} Gedung · {ruko} Ruko",
+            "c2_sub": f"Blok 12 ({b12}), 13 ({b13}), 14 ({b14}) vs Ruko ({ruko})",
+            "c2_val_tone": "default",
+            "c3_label": "TITIK PENEMPATAN UTAMA",
+            "c3_val": str(rak_server),
+            "c3_sub": "perangkat di area Rak Server",
+            "c3_val_tone": "default",
+        }
+
+    if clean_slug == "lainnya":
+        custom_cats: dict[str, str] = {}
+        complete_count = 0
+        latest_cat = "—"
+        for idx, r in enumerate(base_items):
+            attrs = r.get("attributes") or {}
+            raw_ck = (
+                _clean_kpi_text(
+                    attrs.get("kategori_kustom") or r.get("kategori_kustom")
+                )
+                or "Umum"
+            )
+            ck_key = raw_ck.lower()
+            if ck_key not in custom_cats:
+                custom_cats[ck_key] = raw_ck
+            if idx == 0:
+                latest_cat = raw_ck
+            has_note = bool(_clean_kpi_text(r.get("catatan")))
+            has_loc = bool(_clean_kpi_text(r.get("lokasi")))
+            if has_note or has_loc:
+                complete_count += 1
+        complete_pct = round((complete_count / total) * 100) if total > 0 else 0
+        return {
+            "slug": clean_slug,
+            "hero_label": "TOTAL KATEGORI KUSTOM",
+            "hero_val": str(len(custom_cats)),
+            "hero_sub": "tabel / grup kustom berbeda",
+            "hero_pct": complete_pct,
+            "hero_pct_cap": "data lengkap",
+            "hero_link": "Lihat semua Lainnya →",
+            "count": 3,
+            "c1_label": "TOTAL KESELURUHAN ITEM",
+            "c1_val": str(total),
+            "c1_sub": "baris data di semua tabel kustom",
+            "c1_val_tone": "default",
+            "c2_label": "KATEGORI TERBARU",
+            "c2_val": latest_cat,
+            "c2_sub": "tabel kustom terbaru ditambahkan",
+            "c2_val_tone": "default",
+            "c3_label": "KELENGKAPAN DATA",
+            "c3_val": str(complete_count),
+            "c3_sub": f"{complete_pct}% memiliki lokasi atau catatan",
+            "c3_val_tone": "default",
+        }
+
+    return {"count": 0}
+
+
+_EXPORT_COL_SPECS: dict[str, tuple[str, str]] = {
+    "id_aset": ("id_aset", "ID ASET"),
+    "nama_aset": ("nama_aset", "NAMA ASET"),
+    "kategori": ("kategori", "KATEGORI"),
+    "sn_pid": ("sn_pid", "NOMOR SERI"),
+    "digunakan_oleh": ("digunakan_oleh", "PENGGUNA"),
+    "lokasi": ("lokasi", "LOKASI"),
+    "status": ("status", "STATUS"),
+    "kondisi": ("kondisi", "KONDISI"),
+    "catatan": ("catatan", "KETERANGAN"),
+    "os": ("os", "OPERASI SYSTEM"),
+    "ram": ("ram", "RAM"),
+    "vga": ("vga", "VGA"),
+    "cpu": ("cpu", "PROCESSOR"),
+    "mainboard": ("mainboard", "MAINBOARD"),
+    "hdd_ssd": ("hdd_ssd", "SSD/HDD"),
+    "merk": ("merk", "MERK"),
+    "ukuran_layar": ("ukuran_layar_display", "UKURAN LAYAR"),
+    "konektivitas": ("konektivitas", "KONEKTIVITAS"),
+    "merk_ukuran": ("merk_ukuran", "MERK SERTA KAPASITAS"),
+    "tipe_memori": ("tipe_memori", "TIPE"),
+    "jenis_aki": ("jenis_aki", "KATEGORI AKI"),
+    "kapasitas_watt": ("kapasitas_watt", "KAPASITAS (WATT)"),
+    "id_pc_terhubung": ("id_pc_terhubung", "ID PC"),
+    "terakhir_cleaning": ("terakhir_cleaning", "TERAKHIR CLEANING"),
+    "cleaning_berikutnya": ("cleaning_berikutnya", "CLEANING BERIKUTNYA"),
+    "ruangan": ("ruangan", "RUANGAN"),
+    "jenis_kendaraan": ("jenis_kendaraan", "JENIS KENDARAAN"),
+    "merk_tipe": ("merk_tipe", "MERK & TIPE"),
+    "plat_nomor": ("plat_nomor", "PLAT NOMOR"),
+    "pajak_tahunan": ("masa_berlaku_pajak", "MASA BERLAKU PAJAK"),
+    "terakhir_service": ("terakhir_service", "TERAKHIR SERVICE"),
+    "service_berikutnya": ("service_berikutnya", "SERVICE BERIKUTNYA"),
+    "jenis_furnitur": ("jenis_furnitur", "JENIS FURNITUR"),
+    "jenis_perangkat": ("jenis_perangkat", "JENIS PERANGKAT"),
+    "ip_ssid": ("ip_ssid", "IP ADDRESS / SSID"),
+    "kategori_kustom": ("kategori_kustom", "TABEL / KATEGORI KUSTOM"),
+    "ringkasan_kolom_kustom": ("ringkasan_kolom_kustom", "DATA KOLOM KUSTOM"),
+}
+
+_EXPORT_COLUMNS_BY_SLUG_TAB: dict[tuple[str, str], list[str]] = {
+    ("komputer", "Operasional"): [
+        "id_aset",
+        "digunakan_oleh",
+        "os",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+        "lokasi",
+        "catatan",
+    ],
+    ("komputer", "Server"): [
+        "id_aset",
+        "nama_aset",
+        "os",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+        "lokasi",
+        "catatan",
+    ],
+    ("komputer", "Backup"): [
+        "id_aset",
+        "ram",
+        "vga",
+        "cpu",
+        "mainboard",
+        "hdd_ssd",
+        "lokasi",
+        "catatan",
+    ],
+    ("laptop", ""): ["id_aset", "digunakan_oleh", "os", "merk", "lokasi", "catatan"],
+    ("monitor", "Digunakan"): [
+        "id_aset",
+        "merk",
+        "sn_pid",
+        "ukuran_layar",
+        "konektivitas",
+        "digunakan_oleh",
+        "lokasi",
+        "catatan",
+    ],
+    ("monitor", "Tidak Digunakan"): [
+        "id_aset",
+        "merk",
+        "sn_pid",
+        "ukuran_layar",
+        "konektivitas",
+        "lokasi",
+        "catatan",
+    ],
+    ("keyboard-mouse", "Digunakan"): ["id_aset", "merk", "digunakan_oleh", "lokasi", "catatan"],
+    ("keyboard-mouse", "Tidak Digunakan"): ["id_aset", "merk", "lokasi", "catatan"],
+    ("ssd-hdd", "Digunakan"): [
+        "id_aset",
+        "merk_ukuran",
+        "tipe_memori",
+        "sn_pid",
+        "digunakan_oleh",
+        "lokasi",
+        "catatan",
+    ],
+    ("ssd-hdd", "Tidak Digunakan"): [
+        "id_aset",
+        "merk_ukuran",
+        "tipe_memori",
+        "sn_pid",
+        "lokasi",
+        "catatan",
+    ],
+    ("ram", "Digunakan"): [
+        "id_aset",
+        "merk_ukuran",
+        "digunakan_oleh",
+        "tipe_memori",
+        "lokasi",
+        "catatan",
+    ],
+    ("ram", "Tidak Digunakan"): [
+        "id_aset",
+        "merk_ukuran",
+        "tipe_memori",
+        "lokasi",
+        "catatan",
+    ],
+    ("ups", "Digunakan"): [
+        "id_aset",
+        "merk",
+        "jenis_aki",
+        "kapasitas_watt",
+        "id_pc_terhubung",
+        "lokasi",
+        "catatan",
+    ],
+    ("ups", "Tidak Digunakan"): [
+        "id_aset",
+        "merk",
+        "jenis_aki",
+        "kapasitas_watt",
+        "lokasi",
+        "catatan",
+    ],
+    ("ac", ""): [
+        "id_aset",
+        "merk",
+        "terakhir_cleaning",
+        "cleaning_berikutnya",
+        "lokasi",
+        "ruangan",
+        "catatan",
+    ],
+    ("cctv", ""): ["id_aset", "merk", "lokasi", "ruangan", "status", "catatan"],
+    ("kendaraan", ""): [
+        "id_aset",
+        "jenis_kendaraan",
+        "merk_tipe",
+        "plat_nomor",
+        "pajak_tahunan",
+        "terakhir_service",
+        "service_berikutnya",
+        "lokasi",
+        "catatan",
+    ],
+    ("furnitur", "Digunakan"): [
+        "id_aset",
+        "jenis_furnitur",
+        "digunakan_oleh",
+        "kondisi",
+        "lokasi",
+        "catatan",
+    ],
+    ("furnitur", "Tidak Digunakan"): [
+        "id_aset",
+        "jenis_furnitur",
+        "kondisi",
+        "lokasi",
+        "catatan",
+    ],
+    ("jaringan", ""): [
+        "id_aset",
+        "jenis_perangkat",
+        "merk_tipe",
+        "sn_pid",
+        "ip_ssid",
+        "lokasi",
+        "ruangan",
+        "catatan",
+    ],
+    ("lainnya", ""): [
+        "id_aset",
+        "kategori_kustom",
+        "nama_aset",
+        "ringkasan_kolom_kustom",
+        "lokasi",
+        "catatan",
+    ],
+}
+
+_DEFAULT_EXPORT_BY_SLUG: dict[str, list[str]] = {
+    "komputer": _EXPORT_COLUMNS_BY_SLUG_TAB[("komputer", "Operasional")],
+    "laptop": _EXPORT_COLUMNS_BY_SLUG_TAB[("laptop", "")],
+    "monitor": _EXPORT_COLUMNS_BY_SLUG_TAB[("monitor", "Digunakan")],
+    "keyboard-mouse": _EXPORT_COLUMNS_BY_SLUG_TAB[("keyboard-mouse", "Digunakan")],
+    "ssd-hdd": _EXPORT_COLUMNS_BY_SLUG_TAB[("ssd-hdd", "Digunakan")],
+    "ram": _EXPORT_COLUMNS_BY_SLUG_TAB[("ram", "Digunakan")],
+    "ups": _EXPORT_COLUMNS_BY_SLUG_TAB[("ups", "Digunakan")],
+    "ac": _EXPORT_COLUMNS_BY_SLUG_TAB[("ac", "")],
+    "cctv": _EXPORT_COLUMNS_BY_SLUG_TAB[("cctv", "")],
+    "kendaraan": _EXPORT_COLUMNS_BY_SLUG_TAB[("kendaraan", "")],
+    "furnitur": _EXPORT_COLUMNS_BY_SLUG_TAB[("furnitur", "Digunakan")],
+    "jaringan": _EXPORT_COLUMNS_BY_SLUG_TAB[("jaringan", "")],
+    "lainnya": _EXPORT_COLUMNS_BY_SLUG_TAB[("lainnya", "")],
+}
+
+
+def _get_mock_export_columns(slug: str, tab: str = "") -> list[tuple[str, str]]:
+    clean_slug = (slug or "").strip().lower()
+    clean_tab = (tab or "").strip()
+    if (clean_slug, clean_tab) in _EXPORT_COLUMNS_BY_SLUG_TAB:
+        col_keys = _EXPORT_COLUMNS_BY_SLUG_TAB[(clean_slug, clean_tab)]
+    elif clean_slug in _DEFAULT_EXPORT_BY_SLUG:
+        col_keys = _DEFAULT_EXPORT_BY_SLUG[clean_slug]
+    else:
+        col_keys = [
+            "id_aset",
+            "nama_aset",
+            "kategori",
+            "digunakan_oleh",
+            "lokasi",
+            "status",
+            "kondisi",
+            "sn_pid",
+            "catatan",
+        ]
+
+    header_overrides: dict[tuple[str, str], str] = {
+        ("komputer", "id_aset"): "ID ASET KOMPUTER",
+        ("komputer", "digunakan_oleh"): "USER / PENGGUNA",
+        ("komputer", "nama_aset"): "NAMA SERVER",
+        ("laptop", "id_aset"): "ID ASET LAPTOP",
+        ("laptop", "merk"): "MERK LAPTOP",
+        ("monitor", "id_aset"): "ID ASET MONITOR",
+        ("monitor", "merk"): "MERK MONITOR",
+        ("ssd-hdd", "digunakan_oleh"): "DIGUNAKAN (ID ASET KOMPUTER)",
+        ("ram", "merk_ukuran"): "MERK SERTA UKURAN RAM",
+        ("ram", "digunakan_oleh"): "DIGUNAKAN (ID PC)",
+        ("ram", "tipe_memori"): "TIPE RAM",
+        ("ups", "id_aset"): "ID ASET UPS",
+        ("ups", "merk"): "MERK UPS",
+        ("ac", "merk"): "MERK AC",
+        ("cctv", "merk"): "MERK CCTV",
+        ("kendaraan", "merk_tipe"): "MERK TIPE KENDARAAN",
+        ("furnitur", "digunakan_oleh"): "DIGUNAKAN (USER)",
+        ("jaringan", "merk_tipe"): "MERK & TIPE MODEL",
+        ("jaringan", "ruangan"): "RUANGAN / TITIK PENEMPATAN",
+    }
+
+    result: list[tuple[str, str]] = []
+    for k in col_keys:
+        attr_key, default_hdr = _EXPORT_COL_SPECS.get(k, (k, k.replace("_", " ").upper()))
+        hdr = header_overrides.get((clean_slug, k), default_hdr)
+        result.append((attr_key, hdr))
+    return result
+
+
+def _sanitize_mock_csv_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, list):
+        text = ", ".join(str(x).strip() for x in val if str(x).strip())
+    else:
+        text = str(val)
+    if len(text) > 1 and text[0] in ("=", "+", "-", "@"):
+        return "'" + text
+    return text
+
+
+def export_mock_assets_csv(filters: dict[str, Any]) -> tuple[bytes, str]:
+    """Hasilkan file CSV untuk seluruh baris sesuai filter dengan kolom khusus kategori."""
+    slug = str(filters.get("category") or filters.get("slug") or "").strip().lower()
+    tab = str(filters.get("tab") or "").strip()
+    all_res = query_mock_assets(
+        filters=filters,
+        page=1,
+        page_size=max(len(MOCK_ASSETS) + 10, 10000),
+    )
+    rows = all_res.get("items", [])
+    cols = _get_mock_export_columns(slug, tab=tab)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([hdr for _, hdr in cols])
+    for it in rows:
+        writer.writerow([_sanitize_mock_csv_cell(it.get(attr_key, "")) for attr_key, _ in cols])
+
+    file_suffix = slug.replace("-", "_") if slug else "semua"
+    filename = f"Export_Aset_{file_suffix}_ITAM_Pro.csv"
+    return buf.getvalue().encode("utf-8-sig"), filename
+
+
 def query_mock_assets(
     filters: dict[str, Any],
     page: int = 1,
@@ -1159,6 +2113,7 @@ def query_mock_assets(
         "page_size": page_size,
         "tab_counts": tab_counts,
         "category_counts": cat_counts,
+        "category_kpi": compute_mock_category_kpi(slug),
         "group_counts": cat_counts,
         "subcategory_counts": {
             "pc": cat_counts.get("komputer", 0) + cat_counts.get("laptop", 0),
@@ -1314,8 +2269,10 @@ __all__ = [
     "MOCK_ASSETS",
     "SEED_IDS",
     "allocate_next_asset_id",
+    "compute_mock_category_kpi",
     "create_mock_assets",
     "delete_mock_asset",
+    "export_mock_assets_csv",
     "find_sn_duplicate",
     "flatten_asset_row",
     "format_tanggal_id",

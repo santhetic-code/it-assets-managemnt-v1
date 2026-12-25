@@ -519,3 +519,243 @@ def test_tahap3_keputusan_2_3_4_5_7_and_filters() -> None:
         assert state.filter_status_options == ["Digunakan", "Tidak Digunakan"]
     finally:
         MOCK_ASSETS[:] = original_snapshot
+
+
+def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
+    """Tahap 4 (Mock): >10 data per kategori -> KPI independen halaman/filter & CSV penuh."""
+    import csv
+    import io
+    from datetime import timedelta
+
+    from itam_pro.services.mock.seed import (
+        _PREFIX_COUNTERS,
+        create_mock_assets,
+        export_mock_assets_csv,
+        query_mock_assets,
+    )
+
+    original_snapshot = deepcopy(MOCK_ASSETS)
+    original_counters = deepcopy(_PREFIX_COUNTERS)
+    today = date.today()
+
+    def _parse_csv(raw_bytes: bytes) -> tuple[list[str], list[list[str]]]:
+        rows = list(csv.reader(io.StringIO(raw_bytes.decode("utf-8-sig"))))
+        return rows[0], rows[1:]
+
+    try:
+        MOCK_ASSETS.clear()
+
+        # 1. Laptop (12 unit)
+        for i in range(1, 13):
+            create_mock_assets(
+                {
+                    "nama_aset": f"Laptop {i}",
+                    "kategori": "Laptop",
+                    "lokasi": ["Blok 12", "Blok 13", "Blok 14"][(i - 1) % 3],
+                    "status": "Digunakan",
+                    "digunakan_oleh": f"Staf {i}",
+                    "attributes": {"os": "Windows 11 Pro", "merk": "Lenovo"},
+                }
+            )
+
+        # 2. Monitor (12 unit: 8 Digunakan, 4 Tidak Digunakan; HDMI=11 dominan, VGA=6)
+        for i in range(1, 13):
+            used = i <= 8
+            create_mock_assets(
+                {
+                    "nama_aset": f'Monitor {i} 24"',
+                    "kategori": "Monitor",
+                    "lokasi": "Blok 14",
+                    "status": "Digunakan" if used else "Tidak Digunakan",
+                    "digunakan_oleh": f"PC-{i:03d}" if used else "",
+                    "attributes": {
+                        "merk": "Samsung",
+                        "ukuran_layar": "24",
+                        "konektivitas": (
+                            ["HDMI", "VGA"]
+                            if i <= 5
+                            else (["HDMI"] if i <= 11 else ["VGA"])
+                        ),
+                    },
+                }
+            )
+
+        # 3. AC (12 unit: 2 overdue < today, 3 soon 0..14 hari, 7 aman > 14 hari)
+        for idx, offset in enumerate([-4, -1, 0, 7, 14, 15, 25, 30, 45, 60, 75, 90], start=1):
+            create_mock_assets(
+                {
+                    "nama_aset": f"AC {idx}",
+                    "kategori": "AC",
+                    "lokasi": "Blok 14",
+                    "status": "Digunakan",
+                    "attributes": {
+                        "merk": "Daikin",
+                        "ruangan": f"Ruang {idx}",
+                        "terakhir_cleaning": (today - timedelta(days=90)).isoformat(),
+                        "cleaning_berikutnya": (today + timedelta(days=offset)).isoformat(),
+                    },
+                }
+            )
+
+        # 4. CCTV (12 unit: 7 Aktif, 3 Perbaikan, 2 Rusak)
+        for idx, st in enumerate(["Aktif"] * 7 + ["Perbaikan"] * 3 + ["Rusak"] * 2, start=1):
+            create_mock_assets(
+                {
+                    "nama_aset": f"CCTV {idx}",
+                    "kategori": "CCTV",
+                    "lokasi": "Ruko Konter",
+                    "status": st,
+                    "attributes": {"merk": "Hikvision", "ruangan": f"Titik {idx}"},
+                }
+            )
+
+        # 5. Kendaraan (12 unit: pajak terdekat 20 hari lagi di item ke-12)
+        for i in range(1, 13):
+            p1 = (today + timedelta(days=100 + i)).isoformat()
+            p5 = (
+                (today + timedelta(days=20)).isoformat()
+                if i == 12
+                else (today + timedelta(days=400)).isoformat()
+            )
+            create_mock_assets(
+                {
+                    "nama_aset": f"Motor {i}",
+                    "kategori": "Kendaraan",
+                    "lokasi": "Blok 12",
+                    "status": "Digunakan",
+                    "attributes": {
+                        "jenis_kendaraan": "Motor",
+                        "merk_tipe": f"Honda Vario {i}",
+                        "plat_nomor": f"R {2000 + i} XY",
+                        "pajak_tahunan": p1,
+                        "pajak_5tahunan": p5,
+                        "terakhir_service": (today - timedelta(days=10 + i)).isoformat(),
+                        "service_berikutnya": (today + timedelta(days=30 + i)).isoformat(),
+                    },
+                }
+            )
+
+        # 6. Furnitur (12 unit: 6 Baik, 4 Rusak Ringan, 2 Rusak Berat)
+        fur_conds = ["Baik"] * 6 + ["Rusak Ringan"] * 4 + ["Rusak Berat"] * 2
+        for idx, kd in enumerate(fur_conds, start=1):
+            create_mock_assets(
+                {
+                    "nama_aset": f"Meja {idx}",
+                    "kategori": "Furnitur",
+                    "lokasi": "Blok 13",
+                    "status": "Digunakan" if idx <= 10 else "Tidak Digunakan",
+                    "kondisi": kd,
+                    "attributes": {"jenis_furnitur": "Meja"},
+                }
+            )
+
+        # 7. Jaringan (12 unit: 9 ber-IP, 3 tiap lokasi Blok 12/13/14/Ruko, 5 di Rak Server)
+        for i in range(1, 13):
+            lok = ["Blok 12", "Blok 13", "Blok 14", "Ruko Konter"][(i - 1) % 4]
+            create_mock_assets(
+                {
+                    "nama_aset": f"AP {i}",
+                    "kategori": "Jaringan",
+                    "lokasi": lok,
+                    "status": "Digunakan",
+                    "attributes": {
+                        "jenis_perangkat": "Switch",
+                        "merk_tipe": f"MikroTik {i}",
+                        "ip_ssid": f"192.168.1.{150 + i}" if i <= 9 else "",
+                        "ruangan": "Rak Server Utama" if i <= 5 else f"Ruang {i}",
+                    },
+                }
+            )
+
+        # 8. Lainnya (12 unit: 3 kategori kustom, Bor ditambahkan paling akhir -> terbaru)
+        for idx, ck in enumerate(["Obeng"] * 5 + ["Tangga"] * 4 + ["Bor"] * 3, start=1):
+            create_mock_assets(
+                {
+                    "nama_aset": f"Alat {idx}",
+                    "kategori": "Lainnya",
+                    "lokasi": "Blok 12" if idx <= 11 else "",
+                    "status": "Digunakan",
+                    "catatan": f"Ket {idx}" if idx <= 9 else "",
+                    "attributes": {
+                        "kategori_kustom": ck,
+                        "ringkasan_kolom_kustom": f"Harga: Rp {idx * 5000}",
+                    },
+                }
+            )
+
+        # Verifikasi KPI pada halaman 1 (10 baris) & saat filter/search aktif
+        state = AssetState()
+        state.current_slug = "laptop"
+        state.search_query = "TidakCocok"
+        asyncio.run(state.fetch_assets())
+        assert state.total == 0
+        assert state.category_kpi_data["hero_val"] == "12"
+        assert state.category_kpi_data["c2_val"] == "Blok 12, Blok 13 & Blok 14"
+
+        mon_res = query_mock_assets(
+            {"category": "monitor", "tab": "Digunakan"},
+            page=1,
+            page_size=10,
+        )
+        assert mon_res["category_kpi"]["hero_val"] == "12"
+        assert mon_res["category_kpi"]["c3_val"] == "11"
+        assert "HDMI" in mon_res["category_kpi"]["c3_sub"]
+
+        ac_kpi = query_mock_assets({"category": "ac"}, page=1, page_size=10)["category_kpi"]
+        assert ac_kpi["c1_val"] == "3"
+        assert ac_kpi["c2_val"] == "2"
+        assert ac_kpi["c2_val_tone"] == "danger"
+
+        cctv_kpi = query_mock_assets({"category": "cctv"}, page=1, page_size=10)["category_kpi"]
+        assert (cctv_kpi["c1_val"], cctv_kpi["c2_val"], cctv_kpi["c3_val"]) == ("7", "3", "2")
+        assert cctv_kpi["c3_val_tone"] == "danger"
+
+        knd_kpi = query_mock_assets({"category": "kendaraan"}, page=1, page_size=10)["category_kpi"]
+        assert knd_kpi["count"] == 3
+        assert knd_kpi["c1_val"] == "20 Hari Lagi"
+        assert knd_kpi["c1_val_tone"] == "danger"
+        assert "R 2012 XY" in knd_kpi["c1_sub"]
+        assert knd_kpi["c3_label"] == "TERAKHIR SERVICE"
+        assert knd_kpi["c3_val"] != "—"
+
+        fur_kpi = query_mock_assets({"category": "furnitur"}, page=1, page_size=10)["category_kpi"]
+        assert fur_kpi["c1_val"] == "6"
+        assert "50%" in fur_kpi["c1_sub"]
+        assert fur_kpi["c2_val"] == "6"
+
+        net_kpi = query_mock_assets({"category": "jaringan"}, page=1, page_size=10)["category_kpi"]
+        assert net_kpi["count"] == 3
+        assert net_kpi["c1_val"] == "9"
+        assert net_kpi["c2_val"] == "9 Gedung · 3 Ruko"
+        assert net_kpi["c3_label"] == "TITIK PENEMPATAN UTAMA"
+        assert net_kpi["c3_val"] == "5"
+
+        oth_kpi = query_mock_assets({"category": "lainnya"}, page=1, page_size=10)["category_kpi"]
+        assert oth_kpi["hero_val"] == "3"
+        assert oth_kpi["c1_val"] == "12"
+        assert oth_kpi["c2_label"] == "KATEGORI TERBARU"
+        assert oth_kpi["c2_val"] == "Bor"
+        assert oth_kpi["c3_label"] == "KELENGKAPAN DATA"
+        assert oth_kpi["c3_val"] == "11"
+
+        # Verifikasi Export CSV berisi seluruh baris (>10) dengan kolom khusus kategori
+        csv_expectations = [
+            ("laptop", "ID ASET LAPTOP", 12),
+            ("monitor", "KONEKTIVITAS", 12),
+            ("ac", "CLEANING BERIKUTNYA", 12),
+            ("cctv", "MERK CCTV", 12),
+            ("kendaraan", "TERAKHIR SERVICE", 12),
+            ("furnitur", "JENIS FURNITUR", 12),
+            ("jaringan", "RUANGAN / TITIK PENEMPATAN", 12),
+            ("lainnya", "TABEL / KATEGORI KUSTOM", 12),
+        ]
+        for slug, expected_col, expected_rows in csv_expectations:
+            raw_csv, fname = export_mock_assets_csv({"category": slug})
+            assert slug.replace("-", "_") in fname
+            hdr, data_rows = _parse_csv(raw_csv)
+            assert expected_col in hdr, f"Kolom {expected_col} tidak ada di CSV {slug}: {hdr}"
+            assert len(data_rows) == expected_rows, f"Baris CSV {slug} = {len(data_rows)}"
+    finally:
+        MOCK_ASSETS[:] = original_snapshot
+        _PREFIX_COUNTERS.clear()
+        _PREFIX_COUNTERS.update(original_counters)

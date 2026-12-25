@@ -148,6 +148,7 @@ def _four_kpi_cards_row() -> rx.Component:
             tone="success",
             label=kpi["c1_label"],
             value=kpi["c1_val"],
+            value_tone=kpi["c1_val_tone"],
             subtext=kpi["c1_sub"],
         ),
         rx.cond(
@@ -157,6 +158,7 @@ def _four_kpi_cards_row() -> rx.Component:
                 tone="purple",
                 label=kpi["c2_label"],
                 value=kpi["c2_val"],
+                value_tone=kpi["c2_val_tone"],
                 subtext=kpi["c2_sub"],
             ),
             rx.fragment(),
@@ -168,6 +170,7 @@ def _four_kpi_cards_row() -> rx.Component:
                 tone="info",
                 label=kpi["c3_label"],
                 value=kpi["c3_val"],
+                value_tone=kpi["c3_val_tone"],
                 subtext=kpi["c3_sub"],
             ),
             rx.fragment(),

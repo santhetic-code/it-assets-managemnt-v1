@@ -159,6 +159,7 @@ def get_mock_dashboard_summary() -> dict[str, Any]:
         "purchase_total_rp": metrics.get("purchase_total_rp", 0),
         "purchase_total_million": metrics.get("purchase_total_million", 0.0),
         "assets_by_category": metrics.get("assets_by_category", []),
+        "category_counts": dict(metrics.get("category_counts", {})),
         "ups_loads": metrics.get("ups_loads", []),
         "attention_items": attention_items,
         "recent_activities": important_logs,
