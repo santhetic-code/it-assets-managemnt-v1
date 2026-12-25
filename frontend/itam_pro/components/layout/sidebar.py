@@ -12,6 +12,36 @@ from itam_pro.states.asset_state import AssetState
 from itam_pro.states.nav_state import NavState
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Size
 
+_SIDEBAR_SCROLL_CSS = f"""
+.itam-sidebar-scroll::-webkit-scrollbar {{
+    width: 5px;
+}}
+.itam-sidebar-scroll::-webkit-scrollbar-track {{
+    background: transparent;
+}}
+.itam-sidebar-scroll::-webkit-scrollbar-button {{
+    display: none;
+    width: 0;
+    height: 0;
+}}
+.itam-sidebar-scroll::-webkit-scrollbar-thumb {{
+    background: transparent;
+    border-radius: 9999px;
+}}
+.itam-sidebar-scroll:hover::-webkit-scrollbar-thumb {{
+    background: {Color.WHITE_ALPHA_18};
+}}
+.itam-sidebar-scroll::-webkit-scrollbar-thumb:hover {{
+    background: {Color.WHITE_ALPHA_22};
+}}
+@supports not selector(::-webkit-scrollbar) {{
+    .itam-sidebar-scroll {{
+        scrollbar-width: thin;
+        scrollbar-color: {Color.WHITE_ALPHA_18} transparent;
+    }}
+}}
+"""
+
 
 def _nav_link_item(
     label: str,
@@ -131,6 +161,7 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
     pinned_categories = get_pinned_categories()
 
     return rx.vstack(
+        rx.el.style(_SIDEBAR_SCROLL_CSS),
         # Header Brand Logo (Ikon cube 'box' + subjudul 'IT Assets Management')
         rx.hstack(
             rx.center(
@@ -252,7 +283,8 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
             spacing="5",
             width="100%",
             padding="12px",
-            style=rx.Style({"overflow_y": "auto", "flex": "1"}),
+            class_name="itam-sidebar-scroll",
+            style=rx.Style({"overflow_y": "auto", "overflow_x": "hidden", "flex": "1"}),
         ),
         spacing="0",
         width=Size.SIDEBAR_W,
