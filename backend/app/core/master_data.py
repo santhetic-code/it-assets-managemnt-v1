@@ -7,33 +7,84 @@ Pastikan daftar konstanta di bawah ini selaras dengan:
 
 from typing import Any
 
-# Daftar lokasi operasional resmi perusahaan
+# Daftar lokasi operasional resmi perusahaan (Keputusan 2)
 LOCATIONS: list[str] = [
-    "Mess (Mess Blok 12)",
-    "Konter (Ruko Rinjani)",
-    "Office 437 (Office Blok 12)",
-    "White House (Office Blok 13)",
-    "Head Office (Office Blok 14)",
+    "Blok 12",
+    "Blok 13",
+    "Blok 14",
+    "Ruko Konter",
 ]
 
-# Alias lokasi singkat dan nama legacy dari frontend yang tetap diterima saat validasi/impor CSV
-LOCATION_ALIASES: dict[str, str] = {
-    "mess": "Mess (Mess Blok 12)",
-    "mess blok 12": "Mess (Mess Blok 12)",
-    "mess blok 12 office": "Mess (Mess Blok 12)",
-    "konter": "Konter (Ruko Rinjani)",
-    "ruko": "Konter (Ruko Rinjani)",
-    "ruko rinjani": "Konter (Ruko Rinjani)",
-    "office 437": "Office 437 (Office Blok 12)",
-    "office blok 12": "Office 437 (Office Blok 12)",
-    "kantor blok 12": "Office 437 (Office Blok 12)",
-    "white house": "White House (Office Blok 13)",
-    "office blok 13": "White House (Office Blok 13)",
-    "kantor blok 13": "White House (Office Blok 13)",
-    "head office": "Head Office (Office Blok 14)",
-    "office blok 14": "Head Office (Office Blok 14)",
-    "kantor blok 14": "Head Office (Office Blok 14)",
+# Lokasi legacy yang tetap dipertahankan apa adanya sampai pengguna memilih sendiri
+PRESERVED_LEGACY_LOCATIONS: dict[str, str] = {
+    "head office": "Head Office",
+    "gudang": "Gudang",
 }
+
+# Alias lokasi lama yang dianggap / dipetakan ke 4 lokasi resmi
+LOCATION_ALIASES: dict[str, str] = {
+    "blok 12": "Blok 12",
+    "mess": "Blok 12",
+    "mess blok 12": "Blok 12",
+    "mess (mess blok 12)": "Blok 12",
+    "mess blok 12 office": "Blok 12",
+    "office 437": "Blok 12",
+    "office 437 (office blok 12)": "Blok 12",
+    "office blok 12": "Blok 12",
+    "kantor blok 12": "Blok 12",
+    "blok 13": "Blok 13",
+    "white house": "Blok 13",
+    "white house (office blok 13)": "Blok 13",
+    "office blok 13": "Blok 13",
+    "kantor blok 13": "Blok 13",
+    "blok 14": "Blok 14",
+    "head office (blok 14)": "Blok 14",
+    "head office (office blok 14)": "Blok 14",
+    "office blok 14": "Blok 14",
+    "kantor blok 14": "Blok 14",
+    "ruko konter": "Ruko Konter",
+    "konter": "Ruko Konter",
+    "konter (ruko rinjani)": "Ruko Konter",
+    "ruko": "Ruko Konter",
+    "ruko rinjani": "Ruko Konter",
+}
+
+_BLOK14_DISPLAY_ALIASES: set[str] = {
+    "head office (blok 14)",
+    "head office (office blok 14)",
+}
+
+
+def normalize_location_display(raw: str | None) -> str:
+    """Samakan alias Blok 14 ke Blok 14; pertahankan Head Office dan Gudang."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in _BLOK14_DISPLAY_ALIASES:
+        return "Blok 14"
+    if low in PRESERVED_LEGACY_LOCATIONS:
+        return PRESERVED_LEGACY_LOCATIONS[low]
+    for loc in LOCATIONS:
+        if loc.lower() == low:
+            return loc
+    return cleaned
+
+
+def get_location_filter_values(raw: str | None) -> list[str]:
+    """Kembalikan semua nilai lokasi (huruf kecil) yang cocok dengan filter lokasi."""
+    cleaned = (raw or "").strip().lower()
+    if not cleaned:
+        return []
+    if cleaned in PRESERVED_LEGACY_LOCATIONS:
+        return [cleaned]
+    canonical = LOCATION_ALIASES.get(cleaned)
+    if canonical is None:
+        return [cleaned]
+    matched = [k for k, v in LOCATION_ALIASES.items() if v == canonical]
+    if canonical.lower() not in matched:
+        matched.append(canonical.lower())
+    return matched
 
 DEFAULT_ASSET_VALUE_THRESHOLD: int = 1_000_000
 
@@ -530,30 +581,38 @@ CATEGORIES: list[str] = [
     "Lainnya",
 ]
 
-# Status siklus hidup aset resmi (Seksi 4.3) + kompatibilitas input lama
+# Status siklus hidup aset resmi + status CCTV (Keputusan 8) + kompatibilitas input lama
 ASSET_STATUSES: list[str] = [
     "Digunakan",
+    "Tidak Digunakan",
+    "Aktif",
+    "Perbaikan",
+    "Rusak",
     "Cadangan",
     "Dalam Perbaikan",
-    "Rusak",
     "Dihapusbukukan",
     # Alias kompatibilitas
-    "Aktif",
     "Backup",
     "Gudang",
-    "Perbaikan",
     "Maintenance",
-    "Tidak Digunakan",
     "Nonaktif",
 ]
+
+CCTV_STATUS_MAP: dict[str, str] = {
+    "aktif": "Aktif",
+    "digunakan": "Aktif",
+    "perbaikan": "Perbaikan",
+    "dalam perbaikan": "Perbaikan",
+    "rusak": "Rusak",
+}
 
 STATUS_NORMALIZATION_MAP: dict[str, str] = {
     "digunakan": "Digunakan",
     "aktif": "Digunakan",
+    "tidak digunakan": "Tidak Digunakan",
     "cadangan": "Cadangan",
-    "backup": "Cadangan",
+    "backup": "Backup",
     "gudang": "Cadangan",
-    "tidak digunakan": "Cadangan",
     "dalam perbaikan": "Dalam Perbaikan",
     "perbaikan": "Dalam Perbaikan",
     "maintenance": "Dalam Perbaikan",
@@ -562,20 +621,30 @@ STATUS_NORMALIZATION_MAP: dict[str, str] = {
     "dihapusbukukan": "Dihapusbukukan",
 }
 
-# Kondisi fisik aset resmi (Seksi 4.3) + kompatibilitas input lama
+# Kondisi fisik aset resmi + kondisi furnitur (Keputusan 8) + kompatibilitas input lama
 ASSET_CONDITIONS: list[str] = [
     "Baru",
     "Baik",
+    "Rusak Ringan",
+    "Rusak Berat",
     "Perlu Servis",
     "Rusak",
     # Alias kompatibilitas
     "Normal",
     "Bekas",
     "Perlu Pengecekan",
-    "Rusak Ringan",
-    "Rusak Berat",
     "Tidak Terpakai / Rusak",
 ]
+
+FURNITUR_CONDITION_MAP: dict[str, str] = {
+    "baik": "Baik",
+    "baru": "Baik",
+    "normal": "Baik",
+    "rusak ringan": "Rusak Ringan",
+    "perlu servis": "Rusak Ringan",
+    "rusak berat": "Rusak Berat",
+    "rusak": "Rusak Berat",
+}
 
 CONDITION_NORMALIZATION_MAP: dict[str, str] = {
     "baru": "Baru",
@@ -584,22 +653,26 @@ CONDITION_NORMALIZATION_MAP: dict[str, str] = {
     "bekas": "Baik",
     "perlu servis": "Perlu Servis",
     "perlu pengecekan": "Perlu Servis",
-    "rusak ringan": "Perlu Servis",
+    "rusak ringan": "Rusak Ringan",
+    "rusak berat": "Rusak Berat",
     "rusak": "Rusak",
-    "rusak berat": "Rusak",
     "tidak terpakai / rusak": "Rusak",
 }
 
 ASSET_ROLES: list[str] = ["Operasional", "Server", "Backup"]
 
 
-def normalize_asset_status(raw: str | None) -> str:
+def normalize_asset_status(raw: str | None, kategori: str | None = None) -> str:
     cleaned = (raw or "").strip().lower()
+    if (kategori or "").strip().lower() == "cctv":
+        return CCTV_STATUS_MAP.get(cleaned, "Aktif")
     return STATUS_NORMALIZATION_MAP.get(cleaned, "Digunakan")
 
 
-def normalize_asset_condition(raw: str | None) -> str:
+def normalize_asset_condition(raw: str | None, kategori: str | None = None) -> str:
     cleaned = (raw or "").strip().lower()
+    if (kategori or "").strip().lower() in ("furnitur", "meja", "kursi", "lemari"):
+        return FURNITUR_CONDITION_MAP.get(cleaned, "Baik")
     return CONDITION_NORMALIZATION_MAP.get(cleaned, "Baik")
 
 

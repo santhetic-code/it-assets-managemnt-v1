@@ -33,6 +33,8 @@ from itam_pro.services.mock.master_data import (
     MASTER_MERK_MONITOR,
     MASTER_RESOLUSI_MONITOR,
     MASTER_STATUS,
+    MASTER_STATUS_CCTV,
+    MASTER_STATUS_TABBED,
     MASTER_UKURAN_MONITOR,
 )
 from itam_pro.services.mock.seed import _extract_ups_merk_from_name, format_ukuran_layar
@@ -59,6 +61,22 @@ def _clean_display(val: Any) -> str:
         return ""
     text = str(val).strip()
     return "" if text in ("—", "-") else text
+
+
+def _parse_ups_pc_list(raw: Any) -> list[str]:
+    """Ubah string/list ID PC pada UPS menjadi daftar unik terurut tanpa kehilangan nilai lama."""
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw]
+    else:
+        cleaned = _clean_display(raw)
+        if not cleaned or cleaned.upper() == "BACKUP":
+            return []
+        items = [p.strip() for p in cleaned.split(",")]
+    result: list[str] = []
+    for entry in items:
+        if entry and entry not in ("-", "—") and entry not in result:
+            result.append(entry)
+    return result
 
 
 _DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
@@ -198,6 +216,11 @@ class AssetState(rx.State):
     form_duplicate_count: str = "1"
     duplicate_count_form: int = 1
 
+    # Daftar ID Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, dan multi-pilihan UPS (Keputusan 5)
+    computer_id_options: list[str] = []
+    form_ups_selected_pcs: list[str] = []
+    form_ups_pc_picker: str = ""
+
     # Field Spesifikasi Kategori pada Form (disimpan ke asset.attributes)
     form_attributes: dict[str, Any] = {}
     form_sub_kategori: str = "Operasional"
@@ -211,6 +234,13 @@ class AssetState(rx.State):
         return (
             self.form_kategori in ("Komputer", "PC", "Server")
             and self.form_sub_kategori == "Backup"
+        )
+
+    @rx.var(cache=True)
+    def form_is_komputer_operasional(self) -> bool:
+        return (
+            self.form_kategori in ("Komputer", "PC", "Server")
+            and self.form_sub_kategori == "Operasional"
         )
 
     @rx.var(cache=True)
@@ -229,12 +259,40 @@ class AssetState(rx.State):
                 self.form_id_aset = api_client.peek_next_id_sync(self.form_kategori, jenis=val)
             if val == "Backup":
                 self.form_nama_aset = ""
+            if val != "Operasional":
                 self.form_digunakan_oleh = ""
         else:
             self.form_status = val
             if val == "Tidak Digunakan":
                 self.form_digunakan_oleh = ""
+                self.form_ups_selected_pcs = []
+                self.form_ups_pc_picker = ""
                 updated["id_pc_terhubung"] = ""
+        self.form_attributes = updated
+
+    @rx.event
+    def add_ups_pc(self, val: str) -> None:
+        """Tambahkan satu ID Komputer ke daftar pemakai UPS (Keputusan 5)."""
+        clean = (val or "").strip()
+        if not clean:
+            self.form_ups_pc_picker = ""
+            return
+        current = list(self.form_ups_selected_pcs)
+        if clean not in current:
+            current.append(clean)
+        self.form_ups_selected_pcs = current
+        self.form_ups_pc_picker = ""
+        updated = dict(self.form_attributes)
+        updated["id_pc_terhubung"] = ", ".join(current)
+        self.form_attributes = updated
+
+    @rx.event
+    def remove_ups_pc(self, pc_id: str) -> None:
+        """Hapus satu ID Komputer dari daftar pemakai UPS."""
+        updated_list = [x for x in self.form_ups_selected_pcs if x != pc_id]
+        self.form_ups_selected_pcs = updated_list
+        updated = dict(self.form_attributes)
+        updated["id_pc_terhubung"] = ", ".join(updated_list)
         self.form_attributes = updated
 
     @rx.event
@@ -838,6 +896,44 @@ class AssetState(rx.State):
         return list(MASTER_STATUS)
 
     @rx.var(cache=True)
+    def filter_status_options(self) -> list[str]:
+        """Opsi filter status kontekstual per menu sesuai Keputusan 8 dan Tugas 3."""
+        if self.current_slug == "cctv":
+            return list(MASTER_STATUS_CCTV)
+        if self.current_slug == "komputer":
+            return ["Digunakan", "Backup"]
+        if self.current_slug in (
+            "monitor",
+            "keyboard-mouse",
+            "ssd-hdd",
+            "ram",
+            "ups",
+            "furnitur",
+        ):
+            return list(MASTER_STATUS_TABBED)
+        return list(MASTER_STATUS)
+
+    @rx.var(cache=True)
+    def form_computer_select_options(self) -> list[str]:
+        """Daftar ID Komputer (PC & SRV) untuk dropdown Pengguna di RAM dan SSD/HDD."""
+        opts = list(self.computer_id_options)
+        if not opts and USE_MOCK:
+            opts = api_client.get_computer_ids_sync()
+        cur = (self.form_digunakan_oleh or "").strip()
+        if cur and cur not in opts:
+            return [cur, *opts]
+        return opts
+
+    @rx.var(cache=True)
+    def form_ups_available_pc_options(self) -> list[str]:
+        """Daftar ID Komputer (PC & SRV) yang belum dipilih pada UPS."""
+        opts = list(self.computer_id_options)
+        if not opts and USE_MOCK:
+            opts = api_client.get_computer_ids_sync()
+        selected = set(self.form_ups_selected_pcs)
+        return [c for c in opts if c not in selected]
+
+    @rx.var(cache=True)
     def master_jenis_pc_options(self) -> list[str]:
         return list(MASTER_JENIS_PC)
 
@@ -1236,6 +1332,7 @@ class AssetState(rx.State):
             self.items = res.get("items", [])
             self.total = int(res.get("total", 0))
             self.tab_counts = res.get("tab_counts", {})
+            self.computer_id_options = await api_client.get_computer_ids()
             if "category_counts" in res and isinstance(res["category_counts"], dict):
                 self.sidebar_counts = {
                     **_DEFAULT_SIDEBAR_COUNTS,
@@ -1423,7 +1520,10 @@ class AssetState(rx.State):
     # --- EVENT HANDLERS: DYNAMIC FORM MODAL ---
 
     def _init_default_attributes(self, kategori: str) -> None:
-        """Inisialisasi atribut form untuk 13 kategori sesuai konsep."""
+        """Inisialisasi atribut form 13 kategori tanpa mengisi nilai wajib diam-diam."""
+        self.form_ups_selected_pcs = []
+        self.form_ups_pc_picker = ""
+
         if kategori in ("Komputer", "PC", "Server"):
             sub = (
                 self.active_tab
@@ -1432,6 +1532,7 @@ class AssetState(rx.State):
             )
             self.form_sub_kategori = sub
             self.form_status = "Backup" if sub == "Backup" else "Digunakan"
+            self.form_kondisi = "Baik"
             self.form_attributes = {
                 "jenis": sub,
                 "os": "",
@@ -1460,52 +1561,49 @@ class AssetState(rx.State):
             self.form_status = sub
         elif kategori == "CCTV":
             self.form_sub_kategori = ""
-            self.form_status = "Aktif"
+            self.form_status = ""
         else:
             self.form_sub_kategori = ""
             self.form_status = "Digunakan"
 
-        self.form_kondisi = "Baik"
+        self.form_kondisi = "" if kategori == "Furnitur" else "Baik"
         self.form_custom_table_name = ""
         self.form_custom_fields = [{"label": "Harga", "value": ""}]
 
         attrs: dict[str, Any] = {
-            "merk": "LG" if kategori == "Monitor" else "",
+            "merk": "",
             "ukuran_layar": "",
-            "konektivitas": ["HDMI"] if kategori == "Monitor" else [],
+            "konektivitas": [],
             "os": "",
             "merk_ukuran": "",
-            "tipe_memori": (
-                "SATA"
-                if kategori == "SSD & HDD"
-                else ("DDR4" if kategori == "RAM" else "")
-            ),
-            "jenis_aki": "Satu Aki",
+            "tipe_memori": "",
+            "jenis_aki": "",
             "kapasitas_watt": "",
             "id_pc_terhubung": "",
             "ruangan": "",
             "terakhir_cleaning": "—",
             "cleaning_berikutnya": "—",
-            "jenis_kendaraan": "Motor",
+            "jenis_kendaraan": "",
             "merk_tipe": "",
             "plat_nomor": "",
             "pajak_tahunan": "",
             "pajak_5tahunan": "",
             "terakhir_service": "—",
             "service_berikutnya": "—",
-            "jenis_furnitur": "Meja",
+            "jenis_furnitur": "",
             "jenis_perangkat": "",
             "ip_ssid": "",
         }
         self.form_attributes = attrs
 
     def _collect_empty_required_fields(self) -> list[tuple[str, str]]:
-        """Identifikasi field wajib yang masih kosong pada state form saat ini."""
+        """Identifikasi field wajib kosong pada state form (Keputusan 2, 3, 4, 5, 7, 8)."""
         kat = self.form_kategori
         sub = self.form_sub_kategori
         attrs = self.form_attributes or {}
         user_val = self.form_digunakan_oleh.strip()
         nama_val = self.form_nama_aset.strip()
+        lokasi_val = self.form_lokasi.strip()
         missing: list[tuple[str, str]] = []
 
         if kat == "Komputer":
@@ -1557,7 +1655,10 @@ class AssetState(rx.State):
                 missing.append(("jenis_aki", "Kategori Aki"))
             if not str(attrs.get("kapasitas_watt", "")).strip():
                 missing.append(("kapasitas_watt", "Kapasitas (Satuan Watt)"))
-            if sub == "Digunakan" and not str(attrs.get("id_pc_terhubung", "")).strip():
+            has_pc = bool(self.form_ups_selected_pcs) or bool(
+                str(attrs.get("id_pc_terhubung", "")).strip()
+            )
+            if sub == "Digunakan" and not has_pc:
                 missing.append(("id_pc_terhubung", "ID PC"))
         elif kat == "AC":
             if not str(attrs.get("merk", "")).strip():
@@ -1569,6 +1670,8 @@ class AssetState(rx.State):
                 missing.append(("merk", "Merk CCTV"))
             if not str(attrs.get("ruangan", "")).strip():
                 missing.append(("ruangan", "Ruangan"))
+            if not self.form_status.strip():
+                missing.append(("status", "Status CCTV"))
         elif kat == "Kendaraan":
             for req_k, req_lbl in (
                 ("jenis_kendaraan", "Jenis Kendaraan"),
@@ -1584,6 +1687,8 @@ class AssetState(rx.State):
                 missing.append(("jenis_furnitur", "Jenis Furnitur"))
             if sub == "Digunakan" and not user_val:
                 missing.append(("digunakan_oleh", "Digunakan (User)"))
+            if not self.form_kondisi.strip():
+                missing.append(("kondisi", "Kondisi Furnitur"))
         elif kat == "Jaringan":
             for req_k, req_lbl in (
                 ("jenis_perangkat", "Jenis Perangkat"),
@@ -1597,6 +1702,9 @@ class AssetState(rx.State):
                 missing.append(("kategori_kustom", "Nama Tabel / Kategori Kustom"))
             if not nama_val:
                 missing.append(("nama_aset", "Nama Item / Barang"))
+
+        if not lokasi_val:
+            missing.append(("lokasi", "Lokasi"))
 
         return missing
 
@@ -1612,6 +1720,8 @@ class AssetState(rx.State):
         self.form_orig_empty_required = []
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
+        if USE_MOCK or not self.computer_id_options:
+            self.computer_id_options = api_client.get_computer_ids_sync()
 
         cfg = get_config_by_slug(self.current_slug)
         if cfg:
@@ -1626,8 +1736,7 @@ class AssetState(rx.State):
         self.form_tanggal_masuk = date.today().isoformat()
         self.form_tanggal_keluar = ""
         self.form_kepemilikan = "XML"
-        self.form_lokasi = "Blok 12"
-        self.form_kondisi = "Baik"
+        self.form_lokasi = ""
         self.form_digunakan_oleh = ""
         self.form_catatan = ""
         self._init_default_attributes(self.form_kategori)
@@ -1645,6 +1754,8 @@ class AssetState(rx.State):
         self.is_saving = False
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
+        if USE_MOCK or not self.computer_id_options:
+            self.computer_id_options = api_client.get_computer_ids_sync()
 
         raw_kat = str(plain_item.get("kategori") or "Komputer")
         cfg = get_config_for_category_name(raw_kat)
@@ -1675,10 +1786,10 @@ class AssetState(rx.State):
         elif raw_lok:
             self.form_lokasi = raw_lok
         else:
-            self.form_lokasi = "" if mode == "edit" else "Blok 12"
+            self.form_lokasi = ""
 
-        self.form_kondisi = _clean_display(plain_item.get("kondisi")) or "Baik"
-        st_val = _clean_display(plain_item.get("status")) or "Digunakan"
+        self.form_kondisi = _clean_display(plain_item.get("kondisi"))
+        st_val = _clean_display(plain_item.get("status"))
         self.form_status = st_val
         self.form_digunakan_oleh = _clean_display(plain_item.get("digunakan_oleh"))
         self.form_catatan = _clean_display(plain_item.get("catatan"))
@@ -1748,6 +1859,8 @@ class AssetState(rx.State):
             if id_pc_val.upper() == "BACKUP":
                 id_pc_val = ""
             attrs["id_pc_terhubung"] = id_pc_val
+            self.form_ups_selected_pcs = _parse_ups_pc_list(id_pc_val)
+            self.form_ups_pc_picker = ""
         elif kategori in ("SSD & HDD", "RAM"):
             self.form_sub_kategori = (
                 "Digunakan" if st_val == "Digunakan" else "Tidak Digunakan"
@@ -1956,6 +2069,8 @@ class AssetState(rx.State):
         updated = dict(self.form_attributes)
         updated[key] = val
         self.form_attributes = updated
+        if key == "id_pc_terhubung":
+            self.form_ups_selected_pcs = _parse_ups_pc_list(val)
 
     def _validate_and_build_payload(self) -> dict[str, Any] | None:
         """Validasi form 13 kategori dan bangun payload (delta bersih saat Edit)."""
@@ -1993,7 +2108,7 @@ class AssetState(rx.State):
             attrs["jenis"] = sub or "Operasional"
             status_final = "Backup" if sub == "Backup" else "Digunakan"
             nama_final = f"PC Backup {self.form_id_aset}" if sub == "Backup" else nama_input
-            if sub == "Backup":
+            if sub != "Operasional":
                 user_val = ""
         elif kat == "Laptop":
             status_final = "Digunakan"
@@ -2017,11 +2132,16 @@ class AssetState(rx.State):
             nama_final = str(attrs.get("merk_ukuran", "")).strip()
         elif kat == "UPS":
             status_final = sub or "Digunakan"
-            id_pc = str(attrs.get("id_pc_terhubung", "")).strip()
+            id_pc = (
+                ", ".join(self.form_ups_selected_pcs)
+                if self.form_ups_selected_pcs
+                else str(attrs.get("id_pc_terhubung", "")).strip()
+            )
             if status_final != "Digunakan":
                 attrs["id_pc_terhubung"] = ""
                 user_val = ""
             else:
+                attrs["id_pc_terhubung"] = id_pc
                 user_val = id_pc
             nama_final = (
                 f"UPS {attrs.get('merk', '')} {attrs.get('kapasitas_watt', '')}W"

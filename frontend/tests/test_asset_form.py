@@ -272,3 +272,250 @@ def test_edit_linked_ip_preserves_asset_id_and_handles_errors(
         assert ip_state.is_saving is False
     finally:
         MOCK_IP_ENTRIES[:] = original_ips
+
+
+def test_tahap3_all_13_menus_add_edit_delete_and_cctv_furnitur_preserved() -> None:
+    """Tahap 3: Tambah, edit, hapus semua 13 menu di mode mock; CCTV & Furnitur tidak dikonversi."""
+    original_snapshot = deepcopy(MOCK_ASSETS)
+    try:
+        state = AssetState()
+
+        def _create_and_verify(setup_fn, slug: str, expected_prefix: str) -> str:
+            state.current_slug = slug
+            state.open_add_modal()
+            assert state.form_lokasi == ""
+            setup_fn(state)
+            asyncio.run(state.save_asset_form())
+            assert state.form_error == "", f"Gagal tambah {slug}: {state.form_error}"
+            assert state.form_modal_open is False
+            new_item = MOCK_ASSETS[0]
+            assert new_item["id_aset"].startswith(f"{expected_prefix}-")
+            return str(new_item["id_aset"])
+
+        def _setup_komputer(s: AssetState) -> None:
+            s.set_form_sub_kategori("Operasional")
+            s.set_form_nama_aset("PC QA Tahap 3")
+            s.set_form_digunakan_oleh("Budi")
+            s.set_form_attr("os", "Windows 11 Pro")
+            s.set_form_attr("ram", "16GB DDR4")
+            s.set_form_attr("cpu", "Intel Core i5-12400")
+            s.set_form_attr("mainboard", "ASUS H610M")
+            s.set_form_attr("hdd_ssd", "NVMe 512GB")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_laptop(s: AssetState) -> None:
+            s.set_form_digunakan_oleh("Sari")
+            s.set_form_attr("os", "Windows 11 Pro")
+            s.set_form_attr("merk", "ThinkPad")
+            s.set_form_lokasi("Blok 13")
+
+        def _setup_monitor(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_digunakan_oleh("Budi")
+            s.set_form_attr("merk", "Samsung")
+            s.set_form_attr("ukuran_layar", "21,5")
+            s.toggle_form_multiselect("konektivitas", "HDMI")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_kbm(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_digunakan_oleh("Budi")
+            s.set_form_attr("merk", "Logitech MK120")
+            s.set_form_lokasi("Blok 12")
+
+        def _setup_ssd(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_digunakan_oleh("PC-001")
+            s.set_form_attr("merk_ukuran", "Samsung PM893 480GB")
+            s.set_form_attr("tipe_memori", "SATA")
+            s.set_form_sn_pid("SN-SSD-T3-01")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_ram(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_digunakan_oleh("SRV-001")
+            s.set_form_attr("merk_ukuran", "Corsair 8GB")
+            s.set_form_attr("tipe_memori", "DDR4")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_ups(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_attr("merk", "APC")
+            s.set_form_attr("jenis_aki", "Satu Aki")
+            s.set_form_attr("kapasitas_watt", "650")
+            s.add_ups_pc("PC-001")
+            s.add_ups_pc("SRV-001")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_ac(s: AssetState) -> None:
+            s.set_form_attr("merk", "Daikin 1 PK")
+            s.set_form_attr("ruangan", "Ruang Programmer")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_cctv(s: AssetState) -> None:
+            s.set_form_attr("merk", "Hikvision")
+            s.set_form_attr("ruangan", "Lobby")
+            s.set_form_status("Aktif")
+            s.set_form_lokasi("Ruko Konter")
+
+        def _setup_kendaraan(s: AssetState) -> None:
+            s.set_form_attr("jenis_kendaraan", "Motor")
+            s.set_form_attr("merk_tipe", "Honda Vario 160")
+            s.set_form_attr("plat_nomor", "R 1234 AB")
+            s.set_form_attr("pajak_tahunan", "2027-05-10")
+            s.set_form_attr("pajak_5tahunan", "2030-05-10")
+            s.set_form_lokasi("Blok 12")
+
+        def _setup_furnitur(s: AssetState) -> None:
+            s.set_form_sub_kategori("Digunakan")
+            s.set_form_attr("jenis_furnitur", "Meja")
+            s.set_form_digunakan_oleh("Admin")
+            s.set_form_kondisi("Rusak Ringan")
+            s.set_form_lokasi("Blok 13")
+
+        def _setup_jaringan(s: AssetState) -> None:
+            s.set_form_attr("jenis_perangkat", "Router")
+            s.set_form_attr("merk_tipe", "MikroTik RB4011")
+            s.set_form_attr("ip_ssid", "192.168.1.1")
+            s.set_form_attr("ruangan", "Rak Server Utama")
+            s.set_form_lokasi("Blok 14")
+
+        def _setup_lainnya(s: AssetState) -> None:
+            s.set_form_custom_table_name("Obeng")
+            s.set_form_nama_aset("Obeng Set Tekiro")
+            s.set_custom_field_value(0, "Rp 75.000")
+            s.set_form_lokasi("Blok 12")
+
+        cases = [
+            (_setup_komputer, "komputer", "PC"),
+            (_setup_laptop, "laptop", "LTP"),
+            (_setup_monitor, "monitor", "MON"),
+            (_setup_kbm, "keyboard-mouse", "KBM"),
+            (_setup_ssd, "ssd-hdd", "SSD"),
+            (_setup_ram, "ram", "RAM"),
+            (_setup_ups, "ups", "UPS"),
+            (_setup_ac, "ac", "AC"),
+            (_setup_cctv, "cctv", "CCTV"),
+            (_setup_kendaraan, "kendaraan", "KND"),
+            (_setup_furnitur, "furnitur", "FUR"),
+            (_setup_jaringan, "jaringan", "NET"),
+            (_setup_lainnya, "lainnya", "AST"),
+        ]
+
+        created_ids: list[tuple[str, str]] = []
+        for fn, slug, prefix in cases:
+            created_ids.append((slug, _create_and_verify(fn, slug, prefix)))
+
+        # Verifikasi Keputusan 8: CCTV Aktif tetap Aktif & Furnitur Rusak Ringan tetap Rusak Ringan
+        cctv_id = next(cid for sl, cid in created_ids if sl == "cctv")
+        cctv_rec = next(a for a in MOCK_ASSETS if a["id_aset"] == cctv_id)
+        assert cctv_rec["status"] == "Aktif"
+
+        fur_id = next(cid for sl, cid in created_ids if sl == "furnitur")
+        fur_rec = next(a for a in MOCK_ASSETS if a["id_aset"] == fur_id)
+        assert fur_rec["kondisi"] == "Rusak Ringan"
+
+        # Verifikasi Keputusan 5: UPS menyimpan lebih dari satu ID PC
+        ups_id = next(cid for sl, cid in created_ids if sl == "ups")
+        ups_rec = next(a for a in MOCK_ASSETS if a["id_aset"] == ups_id)
+        assert ups_rec["attributes"]["id_pc_terhubung"] == "PC-001, SRV-001"
+
+        # Edit & Hapus semua 13 menu
+        for slug, cid in created_ids:
+            state.current_slug = slug
+            state.items = [flatten_asset_row(a) for a in MOCK_ASSETS]
+            state.open_edit_modal(cid)
+            state.set_form_catatan(f"Edit {slug}")
+            asyncio.run(state.save_asset_form())
+            assert state.form_error == "", f"Gagal edit {slug}: {state.form_error}"
+            updated = next(a for a in MOCK_ASSETS if a["id_aset"] == cid)
+            assert updated["catatan"] == f"Edit {slug}"
+
+            state.items = [flatten_asset_row(a) for a in MOCK_ASSETS]
+            state.confirm_delete_asset(cid)
+            asyncio.run(state.execute_delete_asset())
+            assert all(a["id_aset"] != cid for a in MOCK_ASSETS)
+    finally:
+        MOCK_ASSETS[:] = original_snapshot
+
+
+def test_tahap3_keputusan_2_3_4_5_7_and_filters() -> None:
+    """Verifikasi Keputusan 2, 3, 4, 5, 7 serta filter lokasi/status dan tab Tidak Digunakan."""
+    from itam_pro.services.category_config import build_table_columns_for_slug
+    from itam_pro.services.mock.seed import query_mock_assets
+
+    original_snapshot = deepcopy(MOCK_ASSETS)
+    try:
+        # Keputusan 4: Tabel SSD/HDD punya kolom tipe_memori & sn_pid di kedua tab
+        ssd_used_keys = [c["key"] for c in build_table_columns_for_slug("ssd-hdd", "Digunakan")]
+        ssd_bkp_keys = [
+            c["key"] for c in build_table_columns_for_slug("ssd-hdd", "Tidak Digunakan")
+        ]
+        assert "tipe_memori" in ssd_used_keys and "sn_pid" in ssd_used_keys
+        assert "tipe_memori" in ssd_bkp_keys and "sn_pid" in ssd_bkp_keys
+
+        # Keputusan 2 & 3: Komputer Server tidak pakai User/Pengguna & wajib Lokasi
+        state = AssetState()
+        state.current_slug = "komputer"
+        state.open_add_modal()
+        assert state.form_lokasi == ""
+        state.set_form_sub_kategori("Server")
+        state.set_form_nama_aset("SERVER BARU")
+        state.set_form_attr("os", "Ubuntu 24.04")
+        state.set_form_attr("ram", "32GB DDR4")
+        state.set_form_attr("cpu", "Intel Xeon")
+        state.set_form_attr("mainboard", "Supermicro")
+        state.set_form_attr("hdd_ssd", "2x SSD")
+        # Tanpa lokasi harus ditolak untuk data baru (Keputusan 2 & 7)
+        asyncio.run(state.save_asset_form())
+        assert "Lokasi" in state.form_error
+        assert state.form_modal_open
+
+        state.set_form_lokasi("Blok 14")
+        asyncio.run(state.save_asset_form())
+        assert state.form_error == ""
+        srv_created = MOCK_ASSETS[0]
+        assert srv_created["id_aset"].startswith("SRV-")
+        assert srv_created["digunakan_oleh"] == ""
+        assert srv_created["lokasi"] == "Blok 14"
+
+        # Keputusan 5: Dropdown komputer memuat PC dan SRV, UPS multi-PC bisa tambah & hapus
+        assert any(x.startswith("PC-") for x in state.form_computer_select_options)
+        assert any(x.startswith("SRV-") for x in state.form_computer_select_options)
+        state.current_slug = "ups"
+        state.open_add_modal()
+        state.add_ups_pc("PC-001")
+        state.add_ups_pc("SRV-001")
+        assert state.form_ups_selected_pcs == ["PC-001", "SRV-001"]
+        state.remove_ups_pc("PC-001")
+        assert state.form_ups_selected_pcs == ["SRV-001"]
+
+        # Keputusan 7: Data lama kosong field wajib boleh disimpan dengan peringatan
+        state.current_slug = "komputer"
+        state.items = [flatten_asset_row(a) for a in MOCK_ASSETS]
+        state.open_edit_modal("SRV-001")
+        assert state.form_warning != ""
+        asyncio.run(state.save_asset_form())
+        assert state.form_error == ""
+        assert not state.form_modal_open
+
+        # Tugas 3: Filter lokasi Blok 14 cocok dengan Head Office (Blok 14)
+        # dan tab Tidak Digunakan cocok dengan Cadangan
+        res_b14 = query_mock_assets({"lokasi": "Blok 14"}, page=1, page_size=100)
+        assert any(it["id_aset"] == "SRV-001" for it in res_b14["items"])
+        assert all(it["id_aset"] != "PC-001" for it in res_b14["items"])
+
+        res_mon_bkp = query_mock_assets(
+            {"category": "monitor", "tab": "Tidak Digunakan"},
+            page=1,
+            page_size=20,
+        )
+        assert res_mon_bkp["tab_counts"]["Tidak Digunakan"] >= 1
+        assert any(it["id_aset"] == "MON-004" for it in res_mon_bkp["items"])
+
+        state.current_slug = "cctv"
+        assert state.filter_status_options == ["Aktif", "Perbaikan", "Rusak"]
+        state.current_slug = "monitor"
+        assert state.filter_status_options == ["Digunakan", "Tidak Digunakan"]
+    finally:
+        MOCK_ASSETS[:] = original_snapshot

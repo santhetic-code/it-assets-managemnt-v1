@@ -494,6 +494,7 @@ CATEGORY_CONFIGS: dict[str, CategoryConfig] = {
         "included_categories": ["SSD & HDD", "SSD", "HDD", "SSD/HDD"],
         "view_columns": [
             "merk_ukuran",
+            "tipe_memori",
             "sn_pid",
             "digunakan_oleh",
             "lokasi",
@@ -715,6 +716,7 @@ _SUBTAB_COLUMNS: dict[tuple[str, str], list[str]] = {
     ("keyboard-mouse", "Tidak Digunakan"): ["merk", "lokasi", "catatan"],
     ("ssd-hdd", "Digunakan"): [
         "merk_ukuran",
+        "tipe_memori",
         "sn_pid",
         "digunakan_oleh",
         "lokasi",
@@ -722,6 +724,7 @@ _SUBTAB_COLUMNS: dict[tuple[str, str], list[str]] = {
     ],
     ("ssd-hdd", "Tidak Digunakan"): [
         "merk_ukuran",
+        "tipe_memori",
         "sn_pid",
         "lokasi",
         "catatan",
@@ -840,6 +843,21 @@ def build_table_columns_for_slug(
 
     nama_header = "NAMA SERVER" if clean_slug == "komputer" else "NAMA ASET"
     sn_header = "NOMOR SERI" if clean_slug else "SN / PID"
+    merk_header = {
+        "laptop": "MERK LAPTOP",
+        "monitor": "MERK MONITOR",
+        "ups": "MERK UPS",
+        "ac": "MERK AC",
+        "cctv": "MERK CCTV",
+    }.get(clean_slug, "MERK")
+    merk_tipe_header = (
+        "MERK & TIPE MODEL"
+        if clean_slug == "jaringan"
+        else ("MERK TIPE KENDARAAN" if clean_slug == "kendaraan" else "MERK & TIPE")
+    )
+    ruangan_header = (
+        "RUANGAN / TITIK PENEMPATAN" if clean_slug == "jaringan" else "RUANGAN"
+    )
     merk_ukuran_header = (
         "MERK SERTA UKURAN RAM"
         if clean_slug == "ram"
@@ -944,7 +962,7 @@ def build_table_columns_for_slug(
         },
         "merk": {
             "key": "merk",
-            "header": "MERK",
+            "header": merk_header,
             "width": "140px",
             "render_type": "text",
         },
@@ -1004,8 +1022,8 @@ def build_table_columns_for_slug(
         },
         "ruangan": {
             "key": "ruangan",
-            "header": "RUANGAN",
-            "width": "160px",
+            "header": ruangan_header,
+            "width": "195px",
             "render_type": "text",
         },
         "jenis_kendaraan": {
@@ -1016,8 +1034,8 @@ def build_table_columns_for_slug(
         },
         "merk_tipe": {
             "key": "merk_tipe",
-            "header": "MERK & TIPE",
-            "width": "175px",
+            "header": merk_tipe_header,
+            "width": "185px",
             "render_type": "bold",
         },
         "plat_nomor": {

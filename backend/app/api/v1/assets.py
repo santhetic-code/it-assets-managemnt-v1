@@ -13,6 +13,7 @@ from sqlmodel import Session, col, select
 from app.api.v1.credentials import can_access_credential, resolve_viewer_context
 from app.core.master_data import (
     CATEGORY_TREE,
+    get_location_filter_values,
     get_prefix_for_category,
     normalize_asset_condition,
     normalize_asset_status,
@@ -291,19 +292,24 @@ def _compute_counts_and_summary(
         grp_name = _resolve_category_group(kat)
         tab_counts[grp_name] = tab_counts.get(grp_name, 0) + 1
 
-        st_norm = normalize_asset_status(a.status)
-        kd_norm = normalize_asset_condition(a.kondisi)
+        st_norm = normalize_asset_status(a.status, kategori=a.kategori)
+        kd_norm = normalize_asset_condition(a.kondisi, kategori=a.kategori)
 
-        if st_norm == "Digunakan":
+        if st_norm in ("Digunakan", "Aktif"):
             summary["aktif"] += 1
-        elif st_norm == "Cadangan":
+        elif st_norm in ("Cadangan", "Tidak Digunakan", "Backup"):
             summary["gudang"] += 1
-        elif st_norm == "Dalam Perbaikan":
+        elif st_norm in ("Dalam Perbaikan", "Perbaikan"):
             summary["perbaikan"] += 1
         elif st_norm in ("Rusak", "Dihapusbukukan"):
             summary["rusak"] += 1
 
-        if st_norm in ("Dalam Perbaikan", "Rusak") or kd_norm in ("Perlu Servis", "Rusak"):
+        if st_norm in ("Dalam Perbaikan", "Perbaikan", "Rusak") or kd_norm in (
+            "Perlu Servis",
+            "Rusak",
+            "Rusak Ringan",
+            "Rusak Berat",
+        ):
             summary["perlu_perhatian"] += 1
 
         if a.garansi_sampai and today <= a.garansi_sampai <= soon_limit:
@@ -315,13 +321,19 @@ def _compute_counts_and_summary(
     tab_counts["Operasional"] = sum(
         1
         for a in all_assets
-        if a.kategori in ("PC", "Laptop") and normalize_asset_status(a.status) != "Cadangan"
+        if a.kategori in ("Komputer", "PC", "Laptop")
+        and normalize_asset_status(a.status, kategori=a.kategori)
+        not in ("Cadangan", "Tidak Digunakan", "Backup")
     )
     tab_counts["Backup"] = sum(
         1
         for a in all_assets
-        if a.kategori in ("PC", "Laptop", "Server")
-        and (normalize_asset_status(a.status) == "Cadangan" or "BACKUP" in a.nama_aset.upper())
+        if a.kategori in ("Komputer", "PC", "Laptop", "Server")
+        and (
+            normalize_asset_status(a.status, kategori=a.kategori)
+            in ("Cadangan", "Tidak Digunakan", "Backup")
+            or "BACKUP" in a.nama_aset.upper()
+        )
     )
 
     category_counts: dict[str, int] = {"all": total_all}
@@ -354,6 +366,23 @@ def preview_next_asset_id(
         "kategori": kategori,
         "id_aset": generate_next_asset_id(session, kategori, jenis=jenis),
     }
+
+
+@router.get("/computer-options")
+def list_computer_options(
+    session: SessionDep,
+    _: CurrentUserDep,
+) -> dict[str, list[str]]:
+    """Mengembalikan daftar ID Aset Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, dan UPS."""
+    rows = session.exec(
+        select(Asset.id_aset)
+        .where(
+            col(Asset.deleted_at).is_(None),
+            func.lower(Asset.kategori).in_(["komputer", "pc", "server"]),
+        )
+        .order_by(col(Asset.id_aset).asc())
+    ).all()
+    return {"items": [str(r) for r in rows if r]}
 
 
 @router.get("", response_model=AssetPageResponse)
@@ -430,7 +459,11 @@ def list_assets(
             stmt = stmt.where(func.lower(Asset.kategori) == kat_clean)
 
     if lokasi and lokasi.strip().lower() not in ("semua", "all", ""):
-        stmt = stmt.where(func.lower(Asset.lokasi) == lokasi.strip().lower())
+        loc_values = get_location_filter_values(lokasi)
+        if len(loc_values) == 1:
+            stmt = stmt.where(func.lower(Asset.lokasi) == loc_values[0])
+        elif loc_values:
+            stmt = stmt.where(func.lower(Asset.lokasi).in_(loc_values))
 
     if pengguna and pengguna.strip().lower() not in ("semua", "all", ""):
         stmt = stmt.where(col(Asset.penanggung_jawab).ilike(f"%{pengguna.strip()}%"))
@@ -456,12 +489,23 @@ def list_assets(
             public_items = [
                 it
                 for it in public_items
-                if it.status in ("Dalam Perbaikan", "Rusak")
-                or it.kondisi in ("Perlu Servis", "Rusak")
+                if it.status in ("Dalam Perbaikan", "Perbaikan", "Rusak")
+                or it.kondisi in ("Perlu Servis", "Rusak", "Rusak Ringan", "Rusak Berat")
             ]
+        elif st_clean in ("tidak digunakan", "cadangan", "backup"):
+            public_items = [
+                it
+                for it in public_items
+                if it.status.lower() in ("tidak digunakan", "cadangan", "backup")
+            ]
+        elif st_clean in ("perbaikan", "dalam perbaikan"):
+            public_items = [
+                it for it in public_items if it.status.lower() in ("perbaikan", "dalam perbaikan")
+            ]
+        elif st_clean in ("aktif", "digunakan", "rusak", "dihapusbukukan"):
+            public_items = [it for it in public_items if it.status.lower() == st_clean]
         else:
-            norm_target = normalize_asset_status(st_clean)
-            public_items = [it for it in public_items if it.status.lower() == norm_target.lower()]
+            public_items = [it for it in public_items if it.status.lower() == st_clean]
 
     if kondisi and kondisi.strip().lower() not in ("semua", "all", ""):
         kd_target = normalize_asset_condition(kondisi.strip())
@@ -2103,17 +2147,15 @@ def _apply_asset_update(
         update_data["nama"] = nama_val
 
     target_kat = str(update_data.get("kategori") or asset.kategori).strip().lower()
-    if target_kat == "cctv" and "status" in update_data and update_data["status"] is not None:
-        cctv_st_map = {
-            "aktif": "Aktif",
-            "digunakan": "Aktif",
-            "perbaikan": "Perbaikan",
-            "dalam perbaikan": "Perbaikan",
-            "rusak": "Rusak",
-        }
-        update_data["status"] = cctv_st_map.get(
-            str(update_data["status"]).strip().lower(),
-            str(update_data["status"]).strip(),
+    if "status" in update_data and update_data["status"] is not None:
+        update_data["status"] = normalize_asset_status(
+            str(update_data["status"]),
+            kategori=target_kat,
+        )
+    if "kondisi" in update_data and update_data["kondisi"] is not None:
+        update_data["kondisi"] = normalize_asset_condition(
+            str(update_data["kondisi"]),
+            kategori=target_kat,
         )
 
     asset.extra_specs = extra_specs

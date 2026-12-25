@@ -8,10 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from app.core.master_data import (
     ASSET_CONDITIONS,
     ASSET_STATUSES,
+    CCTV_STATUS_MAP,
     LOCATION_ALIASES,
     LOCATIONS,
+    PRESERVED_LEGACY_LOCATIONS,
     normalize_asset_condition,
     normalize_asset_status,
+    normalize_location_display,
     resolve_tracking_mode,
 )
 from app.models.asset import Asset
@@ -93,17 +96,8 @@ def _validate_location(val: str) -> str:
     if not cleaned:
         raise ValueError("Lokasi aset wajib diisi")
     low = cleaned.lower()
-    preserved_locations = {
-        "blok 12": "Blok 12",
-        "blok 13": "Blok 13",
-        "blok 14": "Blok 14",
-        "ruko konter": "Ruko Konter",
-        "head office": "Head Office",
-        "gudang": "Gudang",
-        "head office (blok 14)": "Blok 14",
-    }
-    if low in preserved_locations:
-        return preserved_locations[low]
+    if low in PRESERVED_LEGACY_LOCATIONS:
+        return PRESERVED_LEGACY_LOCATIONS[low]
     for loc in LOCATIONS:
         if loc.lower() == low:
             return loc
@@ -112,29 +106,35 @@ def _validate_location(val: str) -> str:
     raise ValueError(f"Lokasi '{cleaned}' tidak terdaftar di data master")
 
 
-def _validate_status(val: str, kategori: str | None = None) -> str:
+def _validate_status(
+    val: str,
+    kategori: str | None = None,
+    *,
+    preserve_ambiguous: bool = False,
+) -> str:
     cleaned = val.strip()
     low = cleaned.lower()
     if (kategori or "").strip().lower() == "cctv":
-        cctv_statuses = {
-            "aktif": "Aktif",
-            "digunakan": "Aktif",
-            "perbaikan": "Perbaikan",
-            "dalam perbaikan": "Perbaikan",
-            "rusak": "Rusak",
-        }
-        if low in cctv_statuses:
-            return cctv_statuses[low]
+        if low in CCTV_STATUS_MAP:
+            return CCTV_STATUS_MAP[low]
         raise ValueError(f"Status CCTV '{cleaned}' tidak valid")
-    if low in ("tidak digunakan", "backup", "cadangan"):
-        return "Cadangan"
-    if low in ("aktif", "digunakan"):
-        return "Digunakan"
-    if low in ("perbaikan", "dalam perbaikan"):
-        return "Dalam Perbaikan"
+    if preserve_ambiguous and not kategori:
+        ambiguous_map = {
+            "aktif": "Aktif",
+            "perbaikan": "Perbaikan",
+            "rusak": "Rusak",
+            "digunakan": "Digunakan",
+            "tidak digunakan": "Tidak Digunakan",
+            "cadangan": "Cadangan",
+            "backup": "Backup",
+            "dalam perbaikan": "Dalam Perbaikan",
+            "dihapusbukukan": "Dihapusbukukan",
+        }
+        if low in ambiguous_map:
+            return ambiguous_map[low]
     for st in ASSET_STATUSES:
         if st.lower() == low:
-            return normalize_asset_status(st)
+            return normalize_asset_status(st, kategori=kategori)
     raise ValueError(f"Status aset '{cleaned}' tidak valid")
 
 
@@ -456,7 +456,13 @@ class AssetUpdate(BaseModel):
     @field_validator("status")
     @classmethod
     def _check_status(cls, v: str | None, info: ValidationInfo) -> str | None:
-        return _validate_status(v, kategori=info.data.get("kategori")) if v is not None else None
+        if v is None:
+            return None
+        return _validate_status(
+            v,
+            kategori=info.data.get("kategori"),
+            preserve_ambiguous=True,
+        )
 
 
 class AssetPublic(BaseModel):
@@ -637,36 +643,8 @@ class AssetPublic(BaseModel):
             "kapasitas_watt": kapasitas_watt_val if kapasitas_watt_val > 0 else "",
         }
 
-        if asset.kategori.strip().lower() == "cctv":
-            cctv_status_map = {
-                "aktif": "Aktif",
-                "digunakan": "Aktif",
-                "perbaikan": "Perbaikan",
-                "dalam perbaikan": "Perbaikan",
-                "rusak": "Rusak",
-            }
-            norm_status = cctv_status_map.get(
-                (asset.status or "").strip().lower(),
-                asset.status or "Aktif",
-            )
-        else:
-            norm_status = normalize_asset_status(asset.status)
-
-        if asset.kategori.strip().lower() in ("furnitur", "meja", "kursi", "lemari"):
-            furnitur_kondisi_map = {
-                "baik": "Baik",
-                "baru": "Baik",
-                "rusak ringan": "Rusak Ringan",
-                "perlu servis": "Rusak Ringan",
-                "rusak berat": "Rusak Berat",
-                "rusak": "Rusak Berat",
-            }
-            norm_kondisi = furnitur_kondisi_map.get(
-                (asset.kondisi or "").strip().lower(),
-                asset.kondisi or "Baik",
-            )
-        else:
-            norm_kondisi = normalize_asset_condition(asset.kondisi)
+        norm_status = normalize_asset_status(asset.status, kategori=asset.kategori)
+        norm_kondisi = normalize_asset_condition(asset.kondisi, kategori=asset.kategori)
 
         merk_ukuran_val = str(
             extra.get("merk_ukuran")
@@ -716,7 +694,7 @@ class AssetPublic(BaseModel):
             serial_number=sn_val,
             sn_pid=sn_val if sn_val != "-" else "—",
             kepemilikan=kepemilikan_val,
-            lokasi=asset.lokasi,
+            lokasi=normalize_location_display(asset.lokasi),
             detail_lokasi=asset.detail_lokasi,
             ruangan=str(extra.get("ruangan") or asset.detail_lokasi or "—"),
             penanggung_jawab=pemakai_val,

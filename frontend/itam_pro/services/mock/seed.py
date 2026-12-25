@@ -736,6 +736,82 @@ _PREFIX_COUNTERS: dict[str, int] = {
 }
 
 
+_LEGACY_BLOK14_SET: set[str] = {
+    "head office (blok 14)",
+    "head office (office blok 14)",
+}
+
+
+def normalize_mock_location(raw: Any) -> str:
+    """Samakan alias Blok 14 ke Blok 14; pertahankan Head Office dan Gudang."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in _LEGACY_BLOK14_SET:
+        return "Blok 14"
+    return cleaned
+
+
+def _location_matches_filter(item_lokasi: str, filter_lokasi: str) -> bool:
+    item_norm = normalize_mock_location(item_lokasi).lower()
+    filter_norm = normalize_mock_location(filter_lokasi).lower()
+    if item_norm == filter_norm:
+        return True
+    alias_groups = {
+        "blok 12": {
+            "blok 12",
+            "kantor blok 12",
+            "mess (mess blok 12)",
+            "office 437 (office blok 12)",
+        },
+        "blok 13": {"blok 13", "kantor blok 13", "white house (office blok 13)"},
+        "blok 14": {
+            "blok 14",
+            "kantor blok 14",
+            "head office (blok 14)",
+            "head office (office blok 14)",
+        },
+        "ruko konter": {"ruko konter", "konter (ruko rinjani)"},
+    }
+    if filter_norm in alias_groups:
+        return item_norm in alias_groups[filter_norm]
+    return False
+
+
+def _status_matches_filter(item_status: str, filter_status: str) -> bool:
+    st_item = (item_status or "").strip().lower()
+    st_f = (filter_status or "").strip().lower()
+    if st_f in ("tidak digunakan", "cadangan", "backup"):
+        return st_item in ("tidak digunakan", "cadangan", "backup")
+    if st_f in ("perbaikan", "dalam perbaikan"):
+        return st_item in ("perbaikan", "dalam perbaikan")
+    return st_item == st_f
+
+
+def _tab_matches(item: dict[str, Any], tab_field: str, tab_opt: str) -> bool:
+    if tab_opt == "Semua":
+        return True
+    item_val = str(item.get(tab_field, "")).strip()
+    if tab_field == "status":
+        if tab_opt == "Digunakan":
+            return item_val.lower() == "digunakan"
+        if tab_opt == "Tidak Digunakan":
+            return item_val.lower() != "digunakan"
+    return item_val == tab_opt
+
+
+def get_mock_computer_ids() -> list[str]:
+    """Kembalikan daftar terurut ID Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, & UPS."""
+    ids = {
+        str(a.get("id_aset", "")).strip()
+        for a in MOCK_ASSETS
+        if str(a.get("kategori", "")).strip().lower() in ("komputer", "pc", "server")
+        and str(a.get("id_aset", "")).strip()
+    }
+    return sorted(ids)
+
+
 def _extract_ups_merk_from_name(nama_aset: str) -> str:
     """Ekstrak merk UPS dari nama aset lama jika atribut merk kosong."""
     text = (nama_aset or "").strip()
@@ -793,6 +869,7 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
             or ("Backup" if st in ("Cadangan", "Backup") else "Operasional")
         )
 
+    row["lokasi"] = normalize_mock_location(row.get("lokasi")) or "—"
     row["sn_pid"] = row.get("sn_pid") or "—"
     row["digunakan_oleh"] = row.get("digunakan_oleh") or "—"
     row["catatan"] = row.get("catatan") or "—"
@@ -831,9 +908,18 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     row["plat_nomor"] = (
         attrs.get("plat_nomor") or attrs.get("nomor_polisi") or "—"
     )
-    row["masa_berlaku_pajak"] = (
-        attrs.get("pajak_tahunan") or attrs.get("masa_pajak") or "—"
-    )
+    pajak_1 = str(attrs.get("pajak_tahunan") or attrs.get("masa_pajak") or "").strip()
+    pajak_5 = str(attrs.get("pajak_5tahunan") or attrs.get("masa_stnk") or "").strip()
+    if pajak_1 and pajak_5:
+        row["masa_berlaku_pajak"] = (
+            f"{format_tanggal_id(pajak_1)} / {format_tanggal_id(pajak_5)}"
+        )
+    elif pajak_1:
+        row["masa_berlaku_pajak"] = format_tanggal_id(pajak_1)
+    elif pajak_5:
+        row["masa_berlaku_pajak"] = format_tanggal_id(pajak_5)
+    else:
+        row["masa_berlaku_pajak"] = "—"
     row["terakhir_service"] = attrs.get("terakhir_service") or "—"
     row["service_berikutnya"] = attrs.get("service_berikutnya") or "—"
     row["jenis_furnitur"] = attrs.get("jenis_furnitur") or kat or "—"
@@ -943,16 +1029,13 @@ def query_mock_assets(
     if cfg and cfg.get("tab_field"):
         t_field = cfg["tab_field"]
         for opt in cfg.get("tab_options", []):
-            if opt == "Semua":
-                tab_counts[opt] = len(base_items)
-            else:
-                tab_counts[opt] = sum(1 for item in base_items if str(item.get(t_field, "")) == opt)
+            tab_counts[opt] = sum(1 for item in base_items if _tab_matches(item, t_field, opt))
 
     filtered: list[dict[str, Any]] = []
     for item in base_items:
         if cfg and cfg.get("tab_field") and tab_value and tab_value != "Semua":
             t_field = cfg["tab_field"]
-            if str(item.get(t_field, "")) != tab_value:
+            if not _tab_matches(item, t_field, tab_value):
                 continue
 
         if pengguna and pengguna not in str(item.get("digunakan_oleh", "")).lower():
@@ -986,7 +1069,12 @@ def query_mock_assets(
                 "Dalam Perbaikan",
                 "Rusak",
                 "Perbaikan",
-            ) and item.get("kondisi") not in ("Perlu Servis", "Rusak"):
+            ) and item.get("kondisi") not in (
+                "Perlu Servis",
+                "Rusak",
+                "Rusak Ringan",
+                "Rusak Berat",
+            ):
                 continue
 
         core_ok = True
@@ -994,7 +1082,18 @@ def query_mock_assets(
             if core_key == "status" and status_f.lower() in ("attention", "perlu_perhatian"):
                 continue
             f_val = str(filters.get(core_key, "")).strip()
-            if f_val and str(item.get(core_key, "")) != f_val:
+            if not f_val:
+                continue
+            item_val_str = str(item.get(core_key, ""))
+            if core_key == "lokasi":
+                if not _location_matches_filter(item_val_str, f_val):
+                    core_ok = False
+                    break
+            elif core_key == "status":
+                if not _status_matches_filter(item_val_str, f_val):
+                    core_ok = False
+                    break
+            elif item_val_str != f_val:
                 core_ok = False
                 break
 
@@ -1051,7 +1150,7 @@ def query_mock_assets(
         1
         for a in MOCK_ASSETS
         if a.get("status") in ("Dalam Perbaikan", "Rusak", "Perbaikan")
-        or a.get("kondisi") in ("Perlu Servis", "Rusak")
+        or a.get("kondisi") in ("Perlu Servis", "Rusak", "Rusak Ringan", "Rusak Berat")
     )
     return {
         "items": paginated,
@@ -1222,6 +1321,8 @@ __all__ = [
     "format_tanggal_id",
     "format_ukuran_layar",
     "get_mock_category_counts",
+    "get_mock_computer_ids",
+    "normalize_mock_location",
     "peek_next_asset_id",
     "query_mock_assets",
     "update_mock_asset",

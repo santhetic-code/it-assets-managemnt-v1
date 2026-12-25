@@ -33,13 +33,33 @@ MASTER_LOKASI: list[str] = [
 
 MASTER_KONDISI: list[str] = [
     "Baru",
-    "Bekas",
-    "Tidak Terpakai / Rusak",
+    "Baik",
+    "Rusak Ringan",
+    "Rusak Berat",
+]
+
+MASTER_KONDISI_FURNITUR: list[str] = [
+    "Baik",
+    "Rusak Ringan",
+    "Rusak Berat",
 ]
 
 MASTER_STATUS: list[str] = [
     "Digunakan",
-    "Backup",
+    "Tidak Digunakan",
+    "Aktif",
+    "Perbaikan",
+    "Rusak",
+]
+
+MASTER_STATUS_CCTV: list[str] = [
+    "Aktif",
+    "Perbaikan",
+    "Rusak",
+]
+
+MASTER_STATUS_TABBED: list[str] = [
+    "Digunakan",
     "Tidak Digunakan",
 ]
 
@@ -98,7 +118,10 @@ def get_all_master_options() -> dict[str, list[str]]:
         "kepemilikan": list(MASTER_KEPEMILIKAN),
         "lokasi": list(MASTER_LOKASI),
         "kondisi": list(MASTER_KONDISI),
+        "kondisi_furnitur": list(MASTER_KONDISI_FURNITUR),
         "status": list(MASTER_STATUS),
+        "status_cctv": list(MASTER_STATUS_CCTV),
+        "status_tabbed": list(MASTER_STATUS_TABBED),
         "jenis_pc": list(MASTER_JENIS_PC),
         "merk_monitor": list(MASTER_MERK_MONITOR),
         "ukuran_monitor": list(MASTER_UKURAN_MONITOR),
@@ -113,12 +136,15 @@ __all__ = [
     "MASTER_KATEGORI",
     "MASTER_KEPEMILIKAN",
     "MASTER_KONDISI",
+    "MASTER_KONDISI_FURNITUR",
     "MASTER_KONEKTIVITAS_MONITOR",
     "MASTER_LOKASI",
     "MASTER_MERK_MONITOR",
     "MASTER_RESOLUSI_MONITOR",
     "MASTER_STATUS",
+    "MASTER_STATUS_CCTV",
     "MASTER_STATUS_MONITOR",
+    "MASTER_STATUS_TABBED",
     "MASTER_UKURAN_MONITOR",
     "VM_HOST_ASSETS",
     "get_all_master_options",

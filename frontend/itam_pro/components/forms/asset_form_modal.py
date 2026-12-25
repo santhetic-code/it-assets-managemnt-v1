@@ -115,10 +115,15 @@ def _select_input(
     value: Any,
     on_change: Any,
     disabled: Any = False,
+    placeholder: str = "",
 ) -> rx.Component:
+    select_children: list[Any] = []
+    if placeholder:
+        select_children.append(rx.el.option(placeholder, value=""))
+    select_children.append(rx.foreach(options, lambda opt: rx.el.option(opt, value=opt)))
     return rx.box(
         rx.el.select(
-            rx.foreach(options, lambda opt: rx.el.option(opt, value=opt)),
+            *select_children,
             value=value,
             on_change=on_change,
             disabled=disabled,
@@ -228,6 +233,7 @@ def _lokasi_field() -> rx.Component:
             options=AssetState.form_lokasi_options,
             value=AssetState.form_lokasi,
             on_change=AssetState.set_form_lokasi,
+            placeholder="Pilih lokasi...",
         ),
         spacing="1",
         align="start",
@@ -252,6 +258,7 @@ def _keterangan_field() -> rx.Component:
 def _komputer_form_section() -> rx.Component:
     attrs: Any = AssetState.form_attributes
     is_bkp = AssetState.form_is_komputer_backup
+    is_ops = AssetState.form_is_komputer_operasional
     return rx.vstack(
         _grid_2(
             rx.vstack(
@@ -280,12 +287,12 @@ def _komputer_form_section() -> rx.Component:
         ),
         _grid_2(
             rx.vstack(
-                _field_label("User / Pengguna (Operasional)"),
+                _field_label("User / Pengguna", required=is_ops),
                 _text_input(
                     value=AssetState.form_digunakan_oleh,
                     on_change=AssetState.set_form_digunakan_oleh,
-                    placeholder="Nama user / pemegang PC",
-                    disabled=is_bkp,
+                    placeholder="Nama user / pemegang PC (khusus Operasional)",
+                    disabled=~is_ops,
                 ),
                 spacing="1",
                 align="start",
@@ -351,16 +358,19 @@ def _komputer_form_section() -> rx.Component:
                 width="100%",
             ),
         ),
-        rx.vstack(
-            _field_label("SSD/HDD", required=~is_bkp),
-            _text_input(
-                value=attrs["hdd_ssd"],
-                on_change=lambda v: AssetState.set_form_attr("hdd_ssd", v),
-                placeholder="Contoh: SSD NVMe 512 GB",
+        _grid_2(
+            rx.vstack(
+                _field_label("SSD/HDD", required=~is_bkp),
+                _text_input(
+                    value=attrs["hdd_ssd"],
+                    on_change=lambda v: AssetState.set_form_attr("hdd_ssd", v),
+                    placeholder="Contoh: SSD NVMe 512 GB",
+                ),
+                spacing="1",
+                align="start",
+                width="100%",
             ),
-            spacing="1",
-            align="start",
-            width="100%",
+            _lokasi_field(),
         ),
         _keterangan_field(),
         spacing="3",
@@ -474,8 +484,8 @@ def _monitor_form_section() -> rx.Component:
                 _text_input(
                     value=attrs["ukuran_layar"],
                     on_change=lambda v: AssetState.set_form_attr("ukuran_layar", v),
-                    placeholder="Contoh: 24",
-                    input_type="number",
+                    placeholder="Contoh: 24 atau 21,5",
+                    input_type="text",
                 ),
                 spacing="1",
                 align="start",
@@ -571,12 +581,13 @@ def _ssd_ram_form_section(is_ram: bool = False) -> rx.Component:
                 width="100%",
             ),
             rx.vstack(
-                _field_label("Pengguna (Kode / ID Aset Komputer)", required=~is_unused),
-                _text_input(
+                _field_label("Pengguna (ID Aset Komputer)", required=~is_unused),
+                _select_input(
+                    options=AssetState.form_computer_select_options,
                     value=AssetState.form_digunakan_oleh,
                     on_change=AssetState.set_form_digunakan_oleh,
-                    placeholder="Contoh: PC-001 (Non-aktif jika Tidak Digunakan)",
                     disabled=is_unused,
+                    placeholder="Pilih ID Komputer (PC / SRV)...",
                 ),
                 spacing="1",
                 align="start",
@@ -605,6 +616,7 @@ def _ssd_ram_form_section(is_ram: bool = False) -> rx.Component:
                     options=tipe_opts,
                     value=attrs["tipe_memori"],
                     on_change=lambda v: AssetState.set_form_attr("tipe_memori", v),
+                    placeholder="Pilih tipe...",
                 ),
                 spacing="1",
                 align="start",
@@ -670,6 +682,7 @@ def _ups_form_section() -> rx.Component:
                     options=AssetState.form_ups_aki_options,
                     value=attrs["jenis_aki"],
                     on_change=lambda v: AssetState.set_form_attr("jenis_aki", v),
+                    placeholder="Pilih kategori aki...",
                 ),
                 spacing="1",
                 align="start",
@@ -690,14 +703,63 @@ def _ups_form_section() -> rx.Component:
         ),
         _grid_2(
             rx.vstack(
-                _field_label("ID PC (Pemakai UPS)", required=~is_unused),
-                _text_input(
-                    value=attrs["id_pc_terhubung"],
-                    on_change=lambda v: AssetState.set_form_attr(
-                        "id_pc_terhubung", v
-                    ),
-                    placeholder="Contoh: PC-001, SRV-001",
+                _field_label("ID PC (Boleh lebih dari satu)", required=~is_unused),
+                _select_input(
+                    options=AssetState.form_ups_available_pc_options,
+                    value=AssetState.form_ups_pc_picker,
+                    on_change=AssetState.add_ups_pc,
                     disabled=is_unused,
+                    placeholder="Pilih ID Komputer untuk ditambahkan...",
+                ),
+                rx.cond(
+                    AssetState.form_ups_selected_pcs.length() > 0,
+                    rx.hstack(
+                        rx.foreach(
+                            AssetState.form_ups_selected_pcs,
+                            lambda pc_id: rx.hstack(
+                                rx.text(
+                                    pc_id,
+                                    font_size=FontSize.XS,
+                                    font_weight=FontWeight.BOLD,
+                                    color=Color.ACCENT,
+                                ),
+                                rx.cond(
+                                    ~is_unused,
+                                    rx.el.button(
+                                        "×",
+                                        type="button",
+                                        on_click=AssetState.remove_ups_pc(pc_id),
+                                        style=rx.Style(
+                                            {
+                                                "background": "transparent",
+                                                "border": "none",
+                                                "color": Color.ACCENT,
+                                                "font_weight": FontWeight.BOLD,
+                                                "cursor": "pointer",
+                                                "padding": "0 2px",
+                                                "line_height": "1",
+                                            }
+                                        ),
+                                    ),
+                                    rx.fragment(),
+                                ),
+                                spacing="1",
+                                align="center",
+                                padding="4px 10px",
+                                style=rx.Style(
+                                    {
+                                        "background_color": Color.INFO_BG,
+                                        "border": f"1px solid {Color.ACCENT}",
+                                        "border_radius": Radius.FULL,
+                                    }
+                                ),
+                            ),
+                        ),
+                        spacing="2",
+                        wrap="wrap",
+                        padding_top="4px",
+                    ),
+                    rx.fragment(),
                 ),
                 spacing="1",
                 align="start",
@@ -802,6 +864,7 @@ def _cctv_form_section() -> rx.Component:
                     options=["Aktif", "Perbaikan", "Rusak"],
                     value=AssetState.form_status,
                     on_change=AssetState.set_form_status,
+                    placeholder="Pilih status...",
                 ),
                 spacing="1",
                 align="start",
@@ -826,6 +889,7 @@ def _kendaraan_form_section() -> rx.Component:
                     on_change=lambda v: AssetState.set_form_attr(
                         "jenis_kendaraan", v
                     ),
+                    placeholder="Pilih jenis kendaraan...",
                 ),
                 spacing="1",
                 align="start",
@@ -855,6 +919,9 @@ def _kendaraan_form_section() -> rx.Component:
                 align="start",
                 width="100%",
             ),
+            _lokasi_field(),
+        ),
+        _grid_2(
             rx.vstack(
                 _field_label("Jatuh Tempo Pajak Tahunan", required=True),
                 _text_input(
@@ -868,8 +935,6 @@ def _kendaraan_form_section() -> rx.Component:
                 align="start",
                 width="100%",
             ),
-        ),
-        _grid_2(
             rx.vstack(
                 _field_label("Jatuh Tempo Pajak 5 Tahunan", required=True),
                 _text_input(
@@ -883,6 +948,8 @@ def _kendaraan_form_section() -> rx.Component:
                 align="start",
                 width="100%",
             ),
+        ),
+        _grid_2(
             rx.vstack(
                 _field_label("Terakhir Service (Dari Maintenance)"),
                 _text_input(
@@ -893,16 +960,16 @@ def _kendaraan_form_section() -> rx.Component:
                 align="start",
                 width="100%",
             ),
-        ),
-        rx.vstack(
-            _field_label("Service Berikutnya (Dari Maintenance)"),
-            _text_input(
-                value=attrs["service_berikutnya"],
-                disabled=True,
+            rx.vstack(
+                _field_label("Service Berikutnya (Dari Maintenance)"),
+                _text_input(
+                    value=attrs["service_berikutnya"],
+                    disabled=True,
+                ),
+                spacing="1",
+                align="start",
+                width="100%",
             ),
-            spacing="1",
-            align="start",
-            width="100%",
         ),
         _keterangan_field(),
         spacing="3",
@@ -934,6 +1001,7 @@ def _furnitur_form_section() -> rx.Component:
                     on_change=lambda v: AssetState.set_form_attr(
                         "jenis_furnitur", v
                     ),
+                    placeholder="Pilih jenis furnitur...",
                 ),
                 spacing="1",
                 align="start",
@@ -959,6 +1027,7 @@ def _furnitur_form_section() -> rx.Component:
                     options=["Baik", "Rusak Ringan", "Rusak Berat"],
                     value=AssetState.form_kondisi,
                     on_change=AssetState.set_form_kondisi,
+                    placeholder="Pilih kondisi...",
                 ),
                 spacing="1",
                 align="start",

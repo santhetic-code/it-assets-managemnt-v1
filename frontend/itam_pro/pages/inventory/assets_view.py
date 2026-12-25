@@ -324,7 +324,7 @@ def _filter_bar_by_slug() -> rx.Component:
         {
             "placeholder": "Semua status",
             "value": AssetState.status_filter,
-            "options": AssetState.master_status_options,
+            "options": AssetState.filter_status_options,
             "on_change": AssetState.set_status_filter,
         },
     ]

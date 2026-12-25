@@ -62,6 +62,7 @@ from itam_pro.services.mock.seed import (
     delete_mock_asset,
     find_sn_duplicate,
     get_mock_category_counts,
+    get_mock_computer_ids,
     peek_next_asset_id,
     query_mock_assets,
     update_mock_asset,
@@ -1539,6 +1540,25 @@ class APIClient:
 
     def get_category_counts_sync(self) -> dict[str, int]:
         return get_mock_category_counts()
+
+    def get_computer_ids_sync(self) -> list[str]:
+        return get_mock_computer_ids()
+
+    async def get_computer_ids(self, token: str | None = None) -> list[str]:
+        """Ambil daftar ID Aset Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, dan UPS."""
+        if USE_MOCK:
+            return get_mock_computer_ids()
+        try:
+            res = await self.request(
+                method="GET",
+                endpoint="/api/v1/assets/computer-options",
+                token=token,
+            )
+            if isinstance(res, dict) and isinstance(res.get("items"), list):
+                return [str(x) for x in res["items"] if str(x).strip()]
+        except ServiceUnavailableError:
+            return get_mock_computer_ids()
+        return []
 
     async def get_ip_entries(
         self,
