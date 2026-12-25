@@ -225,3 +225,49 @@ def test_table_columns_order_and_duplicate_does_not_copy_mac() -> None:
 
     IPState._populate_form(dummy, sample_item, mode="add")
     assert dummy.form_mac_address == ""
+
+
+def test_delete_ip_entry_handles_integer_backend_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Aksi Hapus pada menu IP tetap membuka dialog & menghapus entri saat backend kirim id int."""
+    import itam_pro.services.api_client as api_client_module
+
+    state = IPState()
+    raw_backend_row = {
+        "id": 1,
+        "ip_address": "192.168.1.111",
+        "pengguna": "IT Support",
+        "nama": "IT Support",
+        "jenis": "Fisik",
+        "kategori": "IP Operasional",
+        "fungsi": "PC IT Support",
+        "os": "Windows 10 Pro",
+        "status": "Aktif",
+    }
+    enriched = IPState._enrich_row_for_view(raw_backend_row)
+    assert enriched["id"] == "1"
+    state.items = [enriched]
+
+    monkeypatch.setattr(api_client_module, "USE_MOCK", False)
+
+    # Uji pemanggilan dengan int (dari backend/JS lama) maupun str
+    state.confirm_delete_entry(1)
+    assert state.delete_dialog_open
+    assert state.entry_to_delete == "1"
+    assert "192.168.1.111" in state.entry_to_delete_label
+
+    deleted_ids: list[str] = []
+
+    async def _fake_delete(entry_id: str, token: str | None = None) -> bool:
+        deleted_ids.append(entry_id)
+        return True
+
+    async def _fake_get_entries(*_args, **_kwargs) -> dict[str, object]:
+        return {"items": [], "total": 0, "kpi": {}}
+
+    monkeypatch.setattr(api_client_module.api_client, "delete_ip_entry", _fake_delete)
+    monkeypatch.setattr(api_client_module.api_client, "get_ip_entries", _fake_get_entries)
+
+    asyncio.run(state.execute_delete_entry())
+    assert deleted_ids == ["1"]
+    assert not state.delete_dialog_open
+    assert state.items == []

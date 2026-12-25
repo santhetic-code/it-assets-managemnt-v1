@@ -341,9 +341,9 @@ class IPState(rx.State):
     def _get_active_entry(self) -> dict[str, Any]:
         if not self.active_entry_id or not self.items:
             return {}
-        target = self.active_entry_id
+        target = str(self.active_entry_id)
         for item in self.items:
-            if item.get("id") == target:
+            if str(item.get("id", "")) == target:
                 return item
         return {}
 
@@ -479,6 +479,8 @@ class IPState(rx.State):
     @staticmethod
     def _enrich_row_for_view(raw: dict[str, Any]) -> dict[str, Any]:
         item = dict(raw)
+        if "id" in item and item["id"] is not None:
+            item["id"] = str(item["id"])
         ip_str = str(item.get("ip_address", "")).strip()
         jenis = str(item.get("jenis", "Fisik")).strip() or "Fisik"
         fungsi_val = str(item.get("fungsi") or "").strip()
@@ -713,8 +715,8 @@ class IPState(rx.State):
         )
 
     @rx.event
-    def open_detail_drawer_by_id(self, entry_id: str) -> None:
-        self.active_entry_id = entry_id
+    def open_detail_drawer_by_id(self, entry_id: Any) -> None:
+        self.active_entry_id = "" if entry_id is None else str(entry_id)
         self.drawer_tab = "detail"
         self.drawer_open = True
 
@@ -910,11 +912,12 @@ class IPState(rx.State):
                 await self.fetch_ip_entries()
 
     @rx.event
-    def toggle_row_selection(self, row_id: str, _checked: Any = None) -> None:
-        if row_id in self.selected_ids:
-            self.selected_ids = [x for x in self.selected_ids if x != row_id]
+    def toggle_row_selection(self, row_id: Any, _checked: Any = None) -> None:
+        row_key = "" if row_id is None else str(row_id)
+        if row_key in self.selected_ids:
+            self.selected_ids = [x for x in self.selected_ids if x != row_key]
         else:
-            self.selected_ids = [*self.selected_ids, row_id]
+            self.selected_ids = [*self.selected_ids, row_key]
 
     @rx.event
     def toggle_select_all(self, _checked: Any = None) -> None:
@@ -929,8 +932,8 @@ class IPState(rx.State):
             self.selected_ids = merged
 
     @rx.event
-    def open_drawer(self, row_id: str) -> None:
-        self.active_entry_id = row_id
+    def open_drawer(self, row_id: Any) -> None:
+        self.active_entry_id = "" if row_id is None else str(row_id)
         self.drawer_tab = "detail"
         self.drawer_open = True
 
@@ -1000,18 +1003,20 @@ class IPState(rx.State):
         self.form_modal_open = True
 
     @rx.event
-    def open_edit_modal(self, row_id: str) -> None:
-        target = row_id or self.active_entry_id
+    def open_edit_modal(self, row_id: Any) -> None:
+        raw_id = "" if row_id is None else str(row_id).strip()
+        target = raw_id or str(self.active_entry_id).strip()
         for item in self.items:
-            if item.get("id") == target:
+            if str(item.get("id", "")) == target:
                 self._populate_form(item, mode="edit")
                 return
 
     @rx.event
-    def open_duplicate_modal(self, row_id: str) -> None:
-        target = row_id or self.active_entry_id
+    def open_duplicate_modal(self, row_id: Any) -> None:
+        raw_id = "" if row_id is None else str(row_id).strip()
+        target = raw_id or str(self.active_entry_id).strip()
         for item in self.items:
-            if item.get("id") == target:
+            if str(item.get("id", "")) == target:
                 self._populate_form(item, mode="add")
                 return
 
@@ -1370,14 +1375,28 @@ class IPState(rx.State):
         return rx.download(data=pdf_bytes, filename=f"Daftar_IP_{today}.pdf")
 
     @rx.event
-    def confirm_delete_entry(self, row_id: str) -> Any:
-        target = row_id or self.active_entry_id
+    def confirm_delete_entry(self, row_id: Any) -> Any:
+        raw_id = "" if row_id is None else str(row_id).strip()
+        target = raw_id or str(self.active_entry_id).strip()
         for item in self.items:
-            if str(item.get("id")) == target:
+            if str(item.get("id", "")) == target:
                 if item.get("jenis") == "Fisik":
-                    vms = api_client.get_vms_on_host_sync(
-                        str(item.get("asset_id") or item.get("nama") or "")
-                    )
+                    host_key = str(
+                        item.get("asset_id") or item.get("id_aset") or item.get("nama") or ""
+                    ).strip()
+                    if api_client.use_mock:
+                        vms = api_client.get_vms_on_host_sync(host_key)
+                    else:
+                        vms = [
+                            it
+                            for it in self.items
+                            if it.get("jenis") == "VM"
+                            and host_key
+                            and str(
+                                it.get("host_asset_id") or it.get("id_aset_host") or ""
+                            ).strip()
+                            == host_key
+                        ]
                     if vms:
                         return rx.toast.error(
                             f"Masih ada {len(vms)} VM di host ini. "
