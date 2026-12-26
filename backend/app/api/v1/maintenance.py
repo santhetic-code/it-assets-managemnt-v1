@@ -11,14 +11,23 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
+from app.core.master_data import (
+    LOCATIONS,
+    get_location_filter_values,
+    normalize_asset_condition,
+    normalize_asset_status,
+    normalize_location_display,
+)
 from app.deps import AdminUserDep, CurrentUserDep, EditorUserDep, PageParamsDep, SessionDep
 from app.models.asset import Asset
 from app.models.base import utcnow
 from app.models.maintenance import (
-    Location,
+    MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES,
     Maintenance,
     MaintenanceTemplate,
     Vendor,
+    match_maintenance_category,
+    normalize_maintenance_category,
 )
 from app.schemas.finance import VALID_BILLING_CYCLES, advance_due_date
 from app.schemas.maintenance import (
@@ -32,6 +41,7 @@ from app.schemas.maintenance import (
     MaintenancePageResponse,
     MaintenancePublic,
     MaintenanceUpdate,
+    normalize_maintenance_cycle,
 )
 
 router = APIRouter()
@@ -54,7 +64,10 @@ def generate_next_maintenance_code(session: Session) -> str:
 
 def _resolve_asset(session: Session, id_aset: str) -> Asset:
     asset = session.exec(
-        select(Asset).where(func.lower(Asset.id_aset) == id_aset.strip().lower())
+        select(Asset).where(
+            func.lower(Asset.id_aset) == id_aset.strip().lower(),
+            col(Asset.deleted_at).is_(None),
+        )
     ).first()
     if asset is None:
         raise HTTPException(
@@ -62,6 +75,88 @@ def _resolve_asset(session: Session, id_aset: str) -> Asset:
             detail=f"Aset dengan kode '{id_aset}' tidak ditemukan",
         )
     return asset
+
+
+def _advance_maintenance_date(base: date, siklus: str) -> date:
+    """Menghitung tanggal jatuh tempo berikutnya untuk siklus standar maupun kustom."""
+    clean = (siklus or "").strip()
+    if clean in VALID_BILLING_CYCLES:
+        return advance_due_date(base, VALID_BILLING_CYCLES[clean])
+    match = re.fullmatch(r"(\d+)\s*(hari|minggu|bulan|tahun)", clean, re.IGNORECASE)
+    if match:
+        return _add_interval_date(base, int(match.group(1)), match.group(2))
+    return advance_due_date(base, clean)
+
+
+def _collect_active_assets_for_maintenance(session: Session) -> dict[str, Any]:
+    """Ambil katalog aset aktif, jumlah unit per kategori, lokasi, & ruangan dari menu Aset."""
+    active_assets = list(
+        session.exec(
+            select(Asset)
+            .where(col(Asset.deleted_at).is_(None))
+            .order_by(col(Asset.id_aset).asc())
+        ).all()
+    )
+    asset_counts: dict[str, int] = {
+        "PC & Server": 0,
+        "UPS": 0,
+        "AC": 0,
+        "Genset": 0,
+        "Jaringan": 0,
+        "CCTV": 0,
+        "Kendaraan": 0,
+        "Fasilitas": 0,
+    }
+    locations_ordered: list[str] = list(LOCATIONS)
+    rooms_by_location: dict[str, list[str]] = {loc: [] for loc in LOCATIONS}
+    catalog_items: list[dict[str, Any]] = []
+
+    for a in active_assets:
+        ex = {**(a.specs or {}), **(a.extra_specs or {})}
+        loc_disp = normalize_location_display(a.lokasi) if a.lokasi else ""
+        if loc_disp and loc_disp not in locations_ordered:
+            locations_ordered.append(loc_disp)
+        if loc_disp and loc_disp not in rooms_by_location:
+            rooms_by_location[loc_disp] = []
+
+        ruangan_raw = str(ex.get("ruangan") or a.detail_lokasi or "").strip()
+        ruangan = "" if ruangan_raw in ("-", "—") else ruangan_raw
+        if loc_disp and ruangan and ruangan not in rooms_by_location[loc_disp]:
+            rooms_by_location[loc_disp].append(ruangan)
+
+        maint_cat = normalize_maintenance_category(a.kategori, a.nama_aset)
+        asset_counts[maint_cat] = asset_counts.get(maint_cat, 0) + 1
+
+        plat_raw = str(ex.get("plat_nomor") or ex.get("nomor_polisi") or "").strip()
+        plat = "" if plat_raw in ("-", "—") else plat_raw
+        merk_raw = str(a.merek or ex.get("merk") or "").strip()
+        merk = "" if merk_raw in ("-", "—") else merk_raw
+
+        catalog_items.append(
+            {
+                "id_aset": a.id_aset,
+                "nama_aset": a.nama_aset,
+                "kategori": a.kategori,
+                "maintenance_category": maint_cat,
+                "lokasi": loc_disp,
+                "ruangan": ruangan,
+                "merk": merk,
+                "plat_nomor": plat,
+                "status": normalize_asset_status(a.status, kategori=a.kategori),
+            }
+        )
+
+    for loc_key in rooms_by_location:
+        rooms_by_location[loc_key].sort(key=str.lower)
+
+    return {
+        "assets": catalog_items,
+        "asset_counts": asset_counts,
+        "ac_count": asset_counts.get("AC", 0),
+        "kendaraan_count": asset_counts.get("Kendaraan", 0),
+        "locations": locations_ordered,
+        "rooms_by_location": rooms_by_location,
+    }
 
 
 def _find_maintenance(session: Session, identifier: str) -> Maintenance:
@@ -173,6 +268,10 @@ def list_maintenances(
     )
     today = date.today()
     tab_counts, summary = _compute_maintenance_summary(all_rows, today=today)
+    catalog_meta = _collect_active_assets_for_maintenance(session)
+    summary["asset_counts"] = catalog_meta["asset_counts"]
+    summary["ac_units"] = catalog_meta["ac_count"]
+    summary["kendaraan_units"] = catalog_meta["kendaraan_count"]
     all_public = [MaintenancePublic.from_model(r, today=today) for r in all_rows]
 
     filtered = all_public
@@ -214,12 +313,20 @@ def list_maintenances(
         filtered = [i for i in filtered if i.id_aset.lower() == code_clean]
 
     if kategori and kategori.strip().lower() not in ("semua", "all", ""):
-        kat_clean = kategori.strip().lower()
-        filtered = [i for i in filtered if i.kategori.lower() == kat_clean]
+        filtered = [
+            i
+            for i in filtered
+            if match_maintenance_category(i.kategori, kategori, i.nama_aset)
+        ]
 
     if lokasi and lokasi.strip().lower() not in ("semua", "all", ""):
-        loc_clean = lokasi.strip().lower()
-        filtered = [i for i in filtered if i.lokasi.lower() == loc_clean]
+        loc_values = set(get_location_filter_values(lokasi))
+        filtered = [
+            i
+            for i in filtered
+            if i.lokasi.strip().lower() in loc_values
+            or normalize_location_display(i.lokasi).strip().lower() in loc_values
+        ]
 
     if jenis and jenis.strip().lower() not in ("semua", "all", ""):
         j_clean = jenis.strip().lower()
@@ -308,21 +415,38 @@ def create_bulk_maintenance(
     session: SessionDep,
     _: EditorUserDep,
 ) -> BulkMaintenanceResponse:
-    """Membuat jadwal maintenance massal untuk banyak aset sekaligus."""
-    stmt = select(Asset)
+    """Membuat jadwal maintenance massal berdasarkan aset aktif dari menu Aset."""
+    stmt = select(Asset).where(col(Asset.deleted_at).is_(None))
 
     if payload.id_assets:
         upper_codes = [c.upper() for c in payload.id_assets]
         stmt = stmt.where(func.upper(Asset.id_aset).in_(upper_codes))
     else:
         if payload.only_active_assets:
-            stmt = stmt.where(func.lower(Asset.status).notin_(["rusak", "nonaktif"]))
-        if payload.kategori:
-            stmt = stmt.where(func.lower(Asset.kategori) == payload.kategori.strip().lower())
+            stmt = stmt.where(
+                func.lower(Asset.status).notin_(["rusak", "nonaktif", "dihapusbukukan"])
+            )
         if payload.lokasi:
-            stmt = stmt.where(func.lower(Asset.lokasi) == payload.lokasi.strip().lower())
+            loc_values = get_location_filter_values(payload.lokasi)
+            if len(loc_values) == 1:
+                stmt = stmt.where(func.lower(Asset.lokasi) == loc_values[0])
+            elif loc_values:
+                stmt = stmt.where(func.lower(Asset.lokasi).in_(loc_values))
 
-    target_assets = list(session.exec(stmt.order_by(col(Asset.id_aset).asc())).all())
+    candidate_assets = list(session.exec(stmt.order_by(col(Asset.id_aset).asc())).all())
+    target_assets: list[Asset] = []
+    target_room_low = (payload.ruangan or "").strip().lower()
+    for asset in candidate_assets:
+        if not payload.id_assets and payload.kategori:
+            if not match_maintenance_category(asset.kategori, payload.kategori, asset.nama_aset):
+                continue
+        if not payload.id_assets and target_room_low:
+            ex = {**(asset.specs or {}), **(asset.extra_specs or {})}
+            asset_room = str(ex.get("ruangan") or asset.detail_lokasi or "").strip().lower()
+            if asset_room != target_room_low:
+                continue
+        target_assets.append(asset)
+
     if not target_assets:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -337,7 +461,7 @@ def create_bulk_maintenance(
             id_aset=asset.id_aset,
             nama_aset=asset.nama_aset,
             kategori=asset.kategori,
-            lokasi=asset.lokasi,
+            lokasi=normalize_location_display(asset.lokasi),
             jenis_maintenance=payload.jenis_maintenance,
             prioritas=payload.prioritas,
             judul=payload.judul,
@@ -366,6 +490,50 @@ def create_bulk_maintenance(
         created_count=len(created_rows),
         items=[MaintenancePublic.from_model(r) for r in created_rows],
     )
+
+
+@router.get("/assets-catalog")
+def get_maintenance_assets_catalog(
+    session: SessionDep,
+    _: CurrentUserDep,
+    kategori: str | None = Query(default=None),
+    lokasi: str | None = Query(default=None),
+    ruangan: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Mengambil daftar aset & jumlah unit nyata langsung dari menu Aset untuk Maintenance."""
+    catalog = _collect_active_assets_for_maintenance(session)
+    items = list(catalog["assets"])
+
+    if kategori and kategori.strip().lower() not in ("semua", "all", ""):
+        items = [
+            it
+            for it in items
+            if match_maintenance_category(it["kategori"], kategori, it["nama_aset"])
+        ]
+    if lokasi and lokasi.strip().lower() not in ("semua", "all", ""):
+        loc_values = set(get_location_filter_values(lokasi))
+        items = [
+            it
+            for it in items
+            if it["lokasi"].strip().lower() in loc_values
+            or normalize_location_display(it["lokasi"]).strip().lower() in loc_values
+        ]
+    if ruangan and ruangan.strip().lower() not in ("semua", "all", ""):
+        room_low = ruangan.strip().lower()
+        items = [it for it in items if (it["ruangan"] or "").strip().lower() == room_low]
+
+    return {
+        "items": items,
+        "matched_count": len(items),
+        "asset_counts": catalog["asset_counts"],
+        "ac_count": catalog["ac_count"],
+        "kendaraan_count": catalog["kendaraan_count"],
+        "locations": catalog["locations"],
+        "rooms_by_location": catalog["rooms_by_location"],
+        "category_mapping": {
+            k: list(v) for k, v in MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES.items()
+        },
+    }
 
 
 @router.get("/{identifier}", response_model=MaintenancePublic)
@@ -408,7 +576,7 @@ def create_maintenance(
         id_aset=asset.id_aset,
         nama_aset=payload.nama_aset.strip() or asset.nama_aset,
         kategori=payload.kategori.strip() or asset.kategori,
-        lokasi=payload.lokasi.strip() or asset.lokasi,
+        lokasi=payload.lokasi.strip() or normalize_location_display(asset.lokasi),
         jenis_maintenance=payload.jenis_maintenance,
         prioritas=payload.prioritas,
         judul=payload.judul.strip(),
@@ -447,7 +615,7 @@ def _apply_maintenance_update(
         )
         if not matched_t:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Jenis maintenance '{raw_t}' tidak valid",
             )
         data["jenis_maintenance"] = matched_t
@@ -460,7 +628,7 @@ def _apply_maintenance_update(
         )
         if not matched_p:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Prioritas '{raw_p}' tidak valid",
             )
         data["prioritas"] = matched_p
@@ -473,19 +641,20 @@ def _apply_maintenance_update(
         )
         if not matched_st:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Status '{raw_st}' tidak valid",
             )
         data["status"] = "Terjadwal" if matched_st == "Dijadwalkan" else matched_st
 
     if "siklus" in data and data["siklus"] is not None:
         raw_c = str(data["siklus"]).strip()
-        if raw_c not in VALID_BILLING_CYCLES:
+        try:
+            data["siklus"] = normalize_maintenance_cycle(raw_c)
+        except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Siklus '{raw_c}' tidak valid",
-            )
-        data["siklus"] = VALID_BILLING_CYCLES[raw_c]
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
 
     for key, val in data.items():
         if key in ("id", "kode_maintenance", "created_at") or val is None:
@@ -555,29 +724,52 @@ def complete_maintenance(
         row.biaya = req.biaya
     if req.catatan is not None:
         row.catatan = req.catatan.strip()
-    if req.hasil and "tindak lanjut" in req.hasil.lower():
-        row.kondisi_setelah = "Perlu Pengecekan"
+    if req.kondisi_setelah is not None:
+        resolved_kondisi = req.kondisi_setelah
+    elif req.hasil and "tindak lanjut" in req.hasil.lower():
+        resolved_kondisi = "Perlu Pengecekan"
     else:
-        row.kondisi_setelah = req.kondisi_setelah
+        resolved_kondisi = "Baik"
+    row.kondisi_setelah = resolved_kondisi
     row.updated_at = utcnow()
     session.add(row)
 
-    # Sinkronkan kondisi & status aset terkait
+    # Sinkronkan kondisi & status aset hanya bila dikirim eksplisit (tidak mengubah diam-diam)
     asset = session.exec(
-        select(Asset).where(func.lower(Asset.id_aset) == row.id_aset.lower())
+        select(Asset).where(
+            func.lower(Asset.id_aset) == row.id_aset.lower(),
+            col(Asset.deleted_at).is_(None),
+        )
     ).first()
     if asset is not None:
-        asset.kondisi = req.kondisi_setelah
-        if req.status_aset_setelah:
-            asset.status = req.status_aset_setelah
-        asset.updated_at = utcnow()
-        session.add(asset)
+        asset_changed = False
+        if "kondisi_setelah" in req.model_fields_set and req.kondisi_setelah:
+            asset.kondisi = normalize_asset_condition(
+                req.kondisi_setelah, kategori=asset.kategori
+            )
+            asset_changed = True
+        if "status_aset_setelah" in req.model_fields_set and req.status_aset_setelah:
+            asset.status = normalize_asset_status(
+                req.status_aset_setelah, kategori=asset.kategori
+            )
+            asset_changed = True
+        if asset_changed:
+            asset.updated_at = utcnow()
+            session.add(asset)
 
     session.flush()
 
     # Bila jadwal rutin berulang, buat jadwal periode berikutnya secara otomatis
     if row.is_recurring and req.create_next_schedule and row.siklus != "Sekali":
-        next_date = advance_due_date(row.tanggal_jadwal, row.siklus)
+        if req.next_due_date is not None:
+            next_date = req.next_due_date
+        else:
+            base_date = (
+                row.tanggal_jadwal
+                if (req.hitung_dari or "").strip().lower() == "tanggal_jadwal"
+                else done_date
+            )
+            next_date = _advance_maintenance_date(base_date, row.siklus)
         next_code = generate_next_maintenance_code(session)
         next_row = Maintenance(
             kode_maintenance=next_code,
@@ -596,7 +788,7 @@ def complete_maintenance(
             tanggal_jadwal=next_date,
             tanggal_selesai=None,
             status="Terjadwal",
-            kondisi_setelah=req.kondisi_setelah,
+            kondisi_setelah=resolved_kondisi,
             is_recurring=True,
             siklus=row.siklus,
             catatan=row.catatan,
@@ -745,7 +937,7 @@ INITIAL_TEMPLATES_SEED: list[dict[str, Any]] = [
 
 
 def _add_interval_date(base: date, nilai: int, satuan: str) -> date:
-    val = max(1, int(nilai or 1))
+    val = max(1, nilai or 1)
     u = (satuan or "bulan").strip().lower()
     if u in ("hari", "day", "harian"):
         return base + timedelta(days=val)
@@ -786,28 +978,12 @@ def _ensure_templates_and_locations(session: Session) -> None:
             session.add(Vendor(nama=v_nama, jenis_layanan=v_layanan))
         session.commit()
 
-    if session.exec(select(Location.id).limit(1)).first() is None:
-        for loc_parent in (
-            "Kantor Blok 12",
-            "Kantor Blok 13",
-            "Kantor Blok 14",
-            "Ruko Rinjani",
-            "Mess Blok 12",
-        ):
-            p_row = Location(parent_id=None, nama=loc_parent)
-            session.add(p_row)
-            session.flush()
-            for room in ("Ruang Kerja", "Ruang Server", "Ruang Meeting", "Lobby"):
-                session.add(Location(parent_id=p_row.id, nama=room))
-        session.commit()
-
-
 @router.get("/templates/meta")
 def get_maintenance_templates_and_meta(
     session: SessionDep,
     _: CurrentUserDep,
 ) -> dict[str, Any]:
-    """Mengambil daftar template, vendor, dan lokasi 2 tingkat (Artboard 14)."""
+    """Mengambil template, vendor, lokasi, ruangan, dan katalog aset nyata dari menu Aset."""
     _ensure_templates_and_locations(session)
     templates = list(
         session.exec(
@@ -817,13 +993,7 @@ def get_maintenance_templates_and_meta(
     vendors = list(
         session.exec(select(Vendor).order_by(col(Vendor.id).asc())).all()
     )
-    locs = list(
-        session.exec(select(Location).order_by(col(Location.id).asc())).all()
-    )
-    parents = [loc for loc in locs if loc.parent_id is None]
-    rooms_by_parent = {
-        p.nama: [r.nama for r in locs if r.parent_id == p.id] for p in parents
-    }
+    catalog = _collect_active_assets_for_maintenance(session)
     return {
         "templates": [
             {
@@ -844,8 +1014,12 @@ def get_maintenance_templates_and_meta(
             {"id": v.id, "nama": v.nama, "jenis_layanan": v.jenis_layanan}
             for v in vendors
         ],
-        "locations": [p.nama for p in parents],
-        "rooms_by_location": rooms_by_parent,
+        "locations": catalog["locations"],
+        "rooms_by_location": catalog["rooms_by_location"],
+        "assets": catalog["assets"],
+        "asset_counts": catalog["asset_counts"],
+        "ac_count": catalog["ac_count"],
+        "kendaraan_count": catalog["kendaraan_count"],
     }
 
 

@@ -831,6 +831,7 @@ class AssetPublic(BaseModel):
     specs: dict[str, Any] = Field(default_factory=dict)
     terkait_chips: list[str] = Field(default_factory=list)
     related_counts: dict[str, int] = Field(default_factory=dict)
+    has_maintenance_records: bool = False
     merek: str
     merk: str
     model: str
@@ -956,6 +957,31 @@ class AssetPublic(BaseModel):
 
         terkait_chips: list[str] = list(rel.get("terkait_chips") or [])
         related_counts: dict[str, int] = dict(rel.get("related_counts") or {})
+        has_maint_records = bool(rel.get("has_maintenance_records", False))
+        rel_last_maint = str(rel.get("last_maintenance_date") or "").strip()
+        rel_next_maint = str(rel.get("next_maintenance_date") or "").strip()
+
+        kat_low = (asset.kategori or "").strip().lower()
+        terakhir_cleaning_iso = (
+            rel_last_maint
+            if has_maint_records
+            else str(extra.get("terakhir_cleaning") or "").strip()
+        )
+        cleaning_berikutnya_iso = (
+            rel_next_maint
+            if has_maint_records
+            else str(extra.get("cleaning_berikutnya") or "").strip()
+        )
+        terakhir_service_iso = (
+            rel_last_maint
+            if has_maint_records
+            else str(extra.get("terakhir_service") or "").strip()
+        )
+        service_berikutnya_iso = (
+            rel_next_maint
+            if has_maint_records
+            else str(extra.get("service_berikutnya") or "").strip()
+        )
 
         kapasitas_watt_val = (
             asset.kapasitas_watt
@@ -982,7 +1008,14 @@ class AssetPublic(BaseModel):
             "resolusi_layar": res_val if res_val != "—" else "",
             "konektivitas": konektivitas_list,
             "kapasitas_watt": kapasitas_watt_val if kapasitas_watt_val > 0 else "",
+            "has_maintenance_records": has_maint_records,
         }
+        if kat_low == "ac":
+            attrs_out["terakhir_cleaning"] = terakhir_cleaning_iso
+            attrs_out["cleaning_berikutnya"] = cleaning_berikutnya_iso
+        elif kat_low in ("kendaraan", "mobil", "motor"):
+            attrs_out["terakhir_service"] = terakhir_service_iso
+            attrs_out["service_berikutnya"] = service_berikutnya_iso
 
         norm_status = normalize_asset_status(asset.status, kategori=asset.kategori)
         norm_kondisi = normalize_asset_condition(asset.kondisi, kategori=asset.kategori)
@@ -1072,6 +1105,7 @@ class AssetPublic(BaseModel):
             specs=attrs_out,
             terkait_chips=terkait_chips,
             related_counts=related_counts,
+            has_maintenance_records=has_maint_records,
             jenis=jenis_val,
             processor=asset.processor,
             cpu=cpu_val,
@@ -1109,20 +1143,8 @@ class AssetPublic(BaseModel):
             tipe_memori=tipe_memori_val,
             jenis_aki=jenis_aki_val,
             id_pc_terhubung=id_pc_val,
-            terakhir_cleaning=format_date_id(
-                str(
-                    rel.get("last_maintenance_date")
-                    or extra.get("terakhir_cleaning")
-                    or ""
-                )
-            ),
-            cleaning_berikutnya=format_date_id(
-                str(
-                    rel.get("next_maintenance_date")
-                    or extra.get("cleaning_berikutnya")
-                    or ""
-                )
-            ),
+            terakhir_cleaning=format_date_id(terakhir_cleaning_iso),
+            cleaning_berikutnya=format_date_id(cleaning_berikutnya_iso),
             jenis_kendaraan=str(
                 extra.get("jenis_kendaraan")
                 or (
@@ -1142,20 +1164,8 @@ class AssetPublic(BaseModel):
                 or (sn_val if sn_val != "-" else "—")
             ),
             masa_berlaku_pajak=pajak_disp,
-            terakhir_service=format_date_id(
-                str(
-                    rel.get("last_maintenance_date")
-                    or extra.get("terakhir_service")
-                    or ""
-                )
-            ),
-            service_berikutnya=format_date_id(
-                str(
-                    rel.get("next_maintenance_date")
-                    or extra.get("service_berikutnya")
-                    or ""
-                )
-            ),
+            terakhir_service=format_date_id(terakhir_service_iso),
+            service_berikutnya=format_date_id(service_berikutnya_iso),
             jenis_furnitur=str(
                 extra.get("jenis_furnitur")
                 or (

@@ -26,7 +26,7 @@ class Maintenance(TimestampMixin, SQLModel, table=True):
     nama_aset: str = Field(index=True, max_length=150, nullable=False)
     kategori: str = Field(default="PC", index=True, max_length=50, nullable=False)
     lokasi: str = Field(
-        default="Head Office (Office Blok 14)",
+        default="",
         index=True,
         max_length=100,
         nullable=False,
@@ -124,7 +124,7 @@ class MaintenancePlan(TimestampMixin, SQLModel, table=True):
     asset_id: str | None = Field(default=None, index=True, max_length=30, nullable=True)
     kategori_objek: str = Field(default="PC", index=True, max_length=60, nullable=False)
     lokasi_nama: str = Field(
-        default="Kantor Blok 14", index=True, max_length=120, nullable=False
+        default="", index=True, max_length=120, nullable=False
     )
     ruangan_nama: str = Field(default="", max_length=120, nullable=False)
     filter_kelompok: dict[str, Any] = Field(
@@ -216,3 +216,82 @@ class MaintenanceTicket(TimestampMixin, SQLModel, table=True):
         default="Dilaporkan", index=True, max_length=30, nullable=False
     )  # Dilaporkan | Dikerjakan | Selesai
     tanggal: date = Field(default_factory=date.today, index=True, nullable=False)
+
+
+MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "PC & Server": ("Komputer", "PC", "Server", "Laptop"),
+    "PC": ("Komputer", "PC", "Laptop"),
+    "Server": ("Server",),
+    "UPS": ("UPS",),
+    "AC": ("AC",),
+    "Jaringan": ("Jaringan", "Router", "Switch", "Router/Switch", "Access Point"),
+    "Kendaraan": ("Kendaraan", "Mobil", "Motor"),
+    "CCTV": ("CCTV",),
+    "Fasilitas": ("Furnitur", "Meja", "Kursi", "Lemari", "Lainnya", "Aset lain"),
+    "Genset": ("Genset",),
+}
+
+
+def normalize_maintenance_category(asset_kategori: str, nama_aset: str = "") -> str:
+    """Memetakan kategori aset dari menu Aset ke kategori tab halaman Maintenance."""
+    kat_low = (asset_kategori or "").strip().lower()
+    nama_low = (nama_aset or "").strip().lower()
+    if kat_low == "genset" or "genset" in nama_low:
+        return "Genset"
+    if kat_low in ("komputer", "pc", "server", "laptop"):
+        return "PC & Server"
+    if kat_low == "ups":
+        return "UPS"
+    if kat_low == "ac":
+        return "AC"
+    if kat_low in ("kendaraan", "mobil", "motor"):
+        return "Kendaraan"
+    if kat_low in ("jaringan", "router", "switch", "router/switch", "access point"):
+        return "Jaringan"
+    if kat_low == "cctv":
+        return "CCTV"
+    return "Fasilitas"
+
+
+def match_maintenance_category(
+    asset_kategori: str,
+    target_category: str,
+    nama_aset: str = "",
+) -> bool:
+    """Memeriksa apakah kategori aset cocok dengan filter kategori Maintenance."""
+    target_clean = (target_category or "").strip()
+    if not target_clean or target_clean.lower() in ("semua", "all"):
+        return True
+    kat_low = (asset_kategori or "").strip().lower()
+    target_low = target_clean.lower()
+    if kat_low == target_low:
+        return True
+    if target_low == "genset":
+        return kat_low == "genset" or "genset" in (nama_aset or "").strip().lower()
+    for map_key, allowed in MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES.items():
+        if map_key.lower() == target_low:
+            return kat_low in {c.lower() for c in allowed}
+    return normalize_maintenance_category(asset_kategori, nama_aset).lower() == target_low
+
+
+def is_maintenance_done(status: str | None) -> bool:
+    """True bila pekerjaan maintenance berstatus Selesai."""
+    return (status or "").strip().lower() == "selesai"
+
+
+def is_maintenance_cancelled(status: str | None) -> bool:
+    """True bila pekerjaan maintenance berstatus Dibatalkan."""
+    return (status or "").strip().lower() == "dibatalkan"
+
+
+def is_maintenance_open(status: str | None) -> bool:
+    """True bila jadwal maintenance masih terbuka (belum Selesai dan tidak Dibatalkan)."""
+    st_low = (status or "").strip().lower()
+    return bool(st_low) and st_low not in ("selesai", "dibatalkan")
+
+
+def get_maintenance_completed_date(row: Maintenance) -> date | None:
+    """Mengambil tanggal selesai pekerjaan: utamakan tanggal realisasi (tanggal_selesai)."""
+    if not is_maintenance_done(row.status):
+        return None
+    return row.tanggal_selesai or row.tanggal_jadwal

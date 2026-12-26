@@ -25,7 +25,13 @@ from app.models.base import utcnow
 from app.models.credential import Credential
 from app.models.finance import Purchase
 from app.models.ip_allocation import IPAllocation
-from app.models.maintenance import Maintenance
+from app.models.maintenance import (
+    Maintenance,
+    get_maintenance_completed_date,
+    is_maintenance_cancelled,
+    is_maintenance_done,
+    is_maintenance_open,
+)
 from app.schemas.asset import (
     FORBIDDEN_FIELDS,
     AssetCreate,
@@ -133,6 +139,54 @@ def _check_duplicate_sn(
         )
 
 
+_MAINTENANCE_LOCKED_ATTRS = frozenset(
+    {
+        "terakhir_cleaning",
+        "cleaning_berikutnya",
+        "terakhir_service",
+        "service_berikutnya",
+        "has_maintenance_records",
+    }
+)
+
+
+def _compute_asset_maintenance_dates(
+    session: Session,
+    asset_tags: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Hitung tanggal Terakhir (selesai terbaru) & Berikutnya (jadwal terbuka terdekat)."""
+    tags_upper = {t.strip().upper() for t in asset_tags if t and t.strip()} if asset_tags else None
+    if asset_tags is not None and not tags_upper:
+        return {}
+
+    rows = list(
+        session.exec(
+            select(Maintenance).order_by(col(Maintenance.tanggal_jadwal).asc())
+        ).all()
+    )
+    summary_by_tag: dict[str, dict[str, Any]] = {}
+    for m in rows:
+        if not m.id_aset or is_maintenance_cancelled(m.status):
+            continue
+        m_tag = m.id_aset.strip().upper()
+        if tags_upper is not None and m_tag not in tags_upper:
+            continue
+        entry = summary_by_tag.setdefault(
+            m_tag,
+            {"last_date": None, "next_date": None, "has_records": True},
+        )
+        if is_maintenance_done(m.status):
+            done_dt = get_maintenance_completed_date(m)
+            if done_dt is not None and (
+                entry["last_date"] is None or done_dt > entry["last_date"]
+            ):
+                entry["last_date"] = done_dt
+        elif is_maintenance_open(m.status) and m.tanggal_jadwal is not None:
+            if entry["next_date"] is None or m.tanggal_jadwal < entry["next_date"]:
+                entry["next_date"] = m.tanggal_jadwal
+    return summary_by_tag
+
+
 def _build_relations_map(
     session: Session,
     assets: list[Asset],
@@ -196,22 +250,10 @@ def _build_relations_map(
             )
 
     # 5. Jadwal Maintenance (untuk AC & Kendaraan)
-    maint_rows = list(
-        session.exec(
-            select(Maintenance).order_by(col(Maintenance.tanggal_jadwal).asc())
-        ).all()
+    maint_dates_by_tag = _compute_asset_maintenance_dates(
+        session,
+        asset_tags={a.id_aset for a in assets if a.id_aset},
     )
-    last_maint_by_asset: dict[str, str] = {}
-    next_maint_by_asset: dict[str, str] = {}
-    for m in maint_rows:
-        if not m.id_aset or not m.tanggal_jadwal:
-            continue
-        m_tag = m.id_aset.strip().upper()
-        tgl_str = _format_full_date_id(m.tanggal_jadwal)
-        if (m.status or "").strip().lower() == "selesai":
-            last_maint_by_asset[m_tag] = tgl_str
-        elif m_tag not in next_maint_by_asset:
-            next_maint_by_asset[m_tag] = tgl_str
 
     result: dict[str, dict[str, Any]] = {}
     for a in assets:
@@ -267,13 +309,17 @@ def _build_relations_map(
             counts["kredensial"] = cred_cnt
             chips.append(f"Kredensial {cred_cnt}")
 
+        m_info = maint_dates_by_tag.get(tag.upper(), {})
+        last_dt = m_info.get("last_date")
+        next_dt = m_info.get("next_date")
         result[tag] = {
             "terkait_chips": chips,
             "related_counts": counts,
             "monitor_label": monitor_label,
             "penempatan_label": penempatan_label,
-            "last_maintenance_date": last_maint_by_asset.get(tag.upper(), ""),
-            "next_maintenance_date": next_maint_by_asset.get(tag.upper(), ""),
+            "has_maintenance_records": bool(m_info.get("has_records", False)),
+            "last_maintenance_date": last_dt.isoformat() if isinstance(last_dt, date) else "",
+            "next_maintenance_date": next_dt.isoformat() if isinstance(next_dt, date) else "",
         }
     return result
 
@@ -493,29 +539,17 @@ def _compute_category_kpi(
         tags = {a.id_aset.strip().upper() for a in assets_list if a.id_aset}
         if not tags:
             return {}, {}, set()
-        rows = list(
-            session.exec(
-                select(Maintenance).order_by(col(Maintenance.tanggal_jadwal).asc())
-            ).all()
-        )
+        maint_info = _compute_asset_maintenance_dates(session, asset_tags=tags)
         last_map: dict[str, date] = {}
         next_map: dict[str, date] = {}
         has_any: set[str] = set()
-        for m in rows:
-            if not m.id_aset:
-                continue
-            m_tag = m.id_aset.strip().upper()
-            if m_tag not in tags:
-                continue
-            has_any.add(m_tag)
-            if not m.tanggal_jadwal:
-                continue
-            if (m.status or "").strip().lower() == "selesai":
-                if m_tag not in last_map or m.tanggal_jadwal > last_map[m_tag]:
-                    last_map[m_tag] = m.tanggal_jadwal
-            else:
-                if m_tag not in next_map or m.tanggal_jadwal < next_map[m_tag]:
-                    next_map[m_tag] = m.tanggal_jadwal
+        for m_tag, entry in maint_info.items():
+            if entry.get("has_records"):
+                has_any.add(m_tag)
+            if isinstance(entry.get("last_date"), date):
+                last_map[m_tag] = entry["last_date"]
+            if isinstance(entry.get("next_date"), date):
+                next_map[m_tag] = entry["next_date"]
         return last_map, next_map, has_any
 
     if clean_slug == "komputer":
@@ -3601,11 +3635,20 @@ def _apply_asset_update(
 
     extra_specs = dict(asset.extra_specs or {})
     specs = dict(asset.specs or {})
+    maint_lock_map = _compute_asset_maintenance_dates(
+        session,
+        asset_tags={asset.id_aset.strip().upper()},
+    )
+    maint_dates_locked = bool(
+        maint_lock_map.get(asset.id_aset.strip().upper(), {}).get("has_records", False)
+    )
 
     if "attributes" in update_data and isinstance(update_data["attributes"], dict):
         attrs_payload = update_data.pop("attributes")
         for k, v in attrs_payload.items():
             if k.lower() in FORBIDDEN_FIELDS:
+                continue
+            if maint_dates_locked and k.lower() in _MAINTENANCE_LOCKED_ATTRS:
                 continue
             if k in _ATTR_TO_STR_COLUMN:
                 col_name = _ATTR_TO_STR_COLUMN[k]
@@ -3802,7 +3845,8 @@ def _apply_asset_update(
     session.add(asset)
     session.commit()
     session.refresh(asset)
-    return AssetPublic.from_asset(asset)
+    rel_map = _build_relations_map(session, [asset])
+    return AssetPublic.from_asset(asset, rel_map.get(asset.id_aset))
 
 
 @router.put("/{id_aset}", response_model=AssetPublic)

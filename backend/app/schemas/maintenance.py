@@ -1,5 +1,6 @@
 """Skema Pydantic untuk Jadwal, Riwayat, dan Jadwal Massal Maintenance (B6)."""
 
+import re
 from datetime import date
 from typing import Any
 
@@ -31,6 +32,52 @@ VALID_MAINTENANCE_STATUSES = {
     "Terlambat",
     "Dibatalkan",
 }
+
+
+_INTERVAL_CYCLE_PATTERN = re.compile(
+    r"^(?:setiap\s+|per\s+)?(\d+)\s*(hari|minggu|bulan|tahun)$",
+    re.IGNORECASE,
+)
+
+
+def normalize_maintenance_cycle(
+    raw_siklus: str | None,
+    *,
+    interval_nilai: int | None = None,
+    interval_satuan: str | None = None,
+) -> str:
+    """Normalisasi siklus standar atau interval kustom (mis. '3 bulan' -> 'Triwulan')."""
+    cleaned = (raw_siklus or "").strip()
+    if (not cleaned or cleaned.lower() == "sekali") and interval_nilai and interval_satuan:
+        cleaned = f"{interval_nilai} {interval_satuan.strip()}"
+    if not cleaned:
+        return "Sekali"
+    if cleaned in VALID_BILLING_CYCLES:
+        return VALID_BILLING_CYCLES[cleaned]
+    for key, canonical in VALID_BILLING_CYCLES.items():
+        if key.lower() == cleaned.lower():
+            return canonical
+    match = _INTERVAL_CYCLE_PATTERN.match(cleaned)
+    if match:
+        qty = max(1, int(match.group(1)))
+        unit = match.group(2).lower()
+        if unit == "hari" and qty == 1:
+            return "Harian"
+        if unit == "minggu" and qty == 1:
+            return "Mingguan"
+        if unit == "bulan":
+            if qty == 1:
+                return "Bulanan"
+            if qty == 3:
+                return "Triwulan"
+            if qty == 6:
+                return "Semester"
+            if qty == 12:
+                return "Tahunan"
+        if unit == "tahun" and qty == 1:
+            return "Tahunan"
+        return f"{qty} {unit.title()}"
+    raise ValueError(f"Siklus jadwal '{cleaned}' tidak valid")
 
 
 def _normalize_location_opt(val: str | None) -> str | None:
@@ -81,6 +128,8 @@ class MaintenanceCreate(BaseModel):
 
     is_recurring: bool | None = Field(default=None)
     siklus: str = Field(default="Sekali", max_length=30)
+    interval_nilai: int | None = Field(default=None, ge=1)
+    interval_satuan: str | None = Field(default=None, max_length=20)
     catatan: str = Field(default="", max_length=500)
     keterangan: str | None = Field(default=None, max_length=500)
 
@@ -146,9 +195,11 @@ class MaintenanceCreate(BaseModel):
         if not self.judul:
             self.judul = self.deskripsi or f"Maintenance {self.jenis_maintenance}"
 
-        if self.siklus not in VALID_BILLING_CYCLES:
-            raise ValueError(f"Siklus jadwal '{self.siklus}' tidak valid")
-        self.siklus = VALID_BILLING_CYCLES[self.siklus]
+        self.siklus = normalize_maintenance_cycle(
+            self.siklus,
+            interval_nilai=self.interval_nilai,
+            interval_satuan=self.interval_satuan,
+        )
 
         if self.is_recurring is None:
             self.is_recurring = self.siklus != "Sekali"
@@ -192,19 +243,26 @@ class MaintenanceCompleteRequest(BaseModel):
     pic: str | None = None
     dikerjakan_oleh: str | None = None
     biaya: int | None = Field(default=None, ge=0)
-    kondisi_setelah: str = Field(default="Baik")
-    status_aset_setelah: str = Field(default="Aktif")
+    kondisi_setelah: str | None = Field(default=None)
+    status_aset_setelah: str | None = Field(default=None)
     catatan: str | None = None
     create_next_schedule: bool = True
+    next_due_date: date | None = None
+    hitung_dari: str = Field(default="tanggal_selesai")
 
     @field_validator("kondisi_setelah")
     @classmethod
-    def _validate_cond(cls, v: str) -> str:
+    def _validate_cond(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
         matched = next(
-            (c for c in ASSET_CONDITIONS if c.lower() == v.strip().lower()),
+            (c for c in ASSET_CONDITIONS if c.lower() == cleaned.lower()),
             None,
         )
-        return matched or v.strip()
+        return matched or cleaned
 
 
 class BulkMaintenanceRequest(BaseModel):
@@ -216,6 +274,7 @@ class BulkMaintenanceRequest(BaseModel):
     asset_ids: list[str] | None = Field(default=None)
     kategori: str | None = Field(default=None)
     lokasi: str | None = Field(default=None)
+    ruangan: str | None = Field(default=None)
     only_active_assets: bool = Field(default=True)
 
     jenis_maintenance: str = Field(default="Preventif", max_length=50)
@@ -231,6 +290,8 @@ class BulkMaintenanceRequest(BaseModel):
     is_recurring: bool = Field(default=False)
     siklus: str = Field(default="Sekali", max_length=30)
     frekuensi: str | None = Field(default=None, max_length=30)
+    interval_nilai: int | None = Field(default=None, ge=1)
+    interval_satuan: str | None = Field(default=None, max_length=20)
     catatan: str = Field(default="", max_length=500)
 
     @model_validator(mode="after")
@@ -266,12 +327,19 @@ class BulkMaintenanceRequest(BaseModel):
         if self.tanggal_jadwal is None:
             self.tanggal_jadwal = self.tgl_mulai or date.today()
 
+        if self.ruangan and self.ruangan.strip().lower() in ("semua", "all", ""):
+            self.ruangan = None
+        elif self.ruangan:
+            self.ruangan = self.ruangan.strip()
+
         if self.frekuensi and self.siklus == "Sekali":
             self.siklus = self.frekuensi.strip()
 
-        if self.siklus not in VALID_BILLING_CYCLES:
-            raise ValueError(f"Siklus jadwal '{self.siklus}' tidak valid")
-        self.siklus = VALID_BILLING_CYCLES[self.siklus]
+        self.siklus = normalize_maintenance_cycle(
+            self.siklus,
+            interval_nilai=self.interval_nilai,
+            interval_satuan=self.interval_satuan,
+        )
         if self.siklus != "Sekali":
             self.is_recurring = True
         elif self.is_recurring:
@@ -391,9 +459,7 @@ class MaintenancePublic(BaseModel):
             tanggal_jadwal=tgl_str,
             jadwal_berikutnya=tgl_str,
             tanggal=tgl_str,
-            tanggal_selesai=(
-                row.tanggal_selesai.isoformat() if row.tanggal_selesai else tgl_str
-            ),
+            tanggal_selesai=(row.tanggal_selesai.isoformat() if row.tanggal_selesai else None),
             status=effective_status,
             status_efektif=effective_status,
             status_variant=st_variant,
