@@ -13,6 +13,8 @@ from itam_pro.services.mock.master_data import (
 
 FieldType = Literal["text", "number", "select", "multiselect", "date"]
 
+CUSTOM_COLUMN_TYPES: list[str] = ["Teks", "Angka", "Tanggal", "Rupiah"]
+
 
 class CategoryFieldDef(TypedDict, total=False):
     key: Required[str]
@@ -1125,6 +1127,7 @@ __all__ = [
     "CATEGORY_CONFIGS",
     "CATEGORY_PREFIX_MAP",
     "CCTV_FIELDS",
+    "CUSTOM_COLUMN_TYPES",
     "DEFAULT_HIDDEN_COLUMNS_BY_SLUG",
     "DEFAULT_VIEW_COLUMNS",
     "FURNITUR_FIELDS",

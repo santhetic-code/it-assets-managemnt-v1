@@ -8,7 +8,7 @@ Dioptimalkan dengan @rx.var(cache=True) & O(1) short-circuit lookup.
 import json
 import math
 from datetime import date
-from typing import Any
+from typing import Any, TypedDict
 
 import reflex as rx
 
@@ -16,6 +16,7 @@ from itam_pro.config import USE_MOCK
 from itam_pro.services.api_client import api_client
 from itam_pro.services.category_config import (
     CATEGORY_CONFIGS,
+    CUSTOM_COLUMN_TYPES,
     DEFAULT_HIDDEN_COLUMNS_BY_SLUG,
     CategoryFieldDef,
     get_config_by_slug,
@@ -37,10 +38,22 @@ from itam_pro.services.mock.master_data import (
 )
 from itam_pro.services.mock.seed import (
     _extract_ups_merk_from_name,
+    build_custom_summary,
     compute_mock_category_kpi,
+    extract_semantic_custom_fields,
+    format_custom_value_display,
     format_ukuran_layar,
+    normalize_custom_location,
+    validate_and_coerce_custom_values,
 )
 from itam_pro.services.router_utils import get_current_params, get_current_raw_path
+
+
+class CustomTableRowDef(TypedDict):
+    id_aset: str
+    nama_aset: str
+    cells: list[str]
+
 
 _LEGACY_BLOK14_LOCATIONS: set[str] = {
     "head office (blok 14)",
@@ -250,10 +263,39 @@ class AssetState(rx.State):
     # Field Spesifikasi Kategori pada Form (disimpan ke asset.attributes)
     form_attributes: dict[str, Any] = {}
     form_sub_kategori: str = "Operasional"
+    form_custom_table_id: str = ""
     form_custom_table_name: str = ""
+    form_custom_values: dict[str, str] = {}
     form_custom_fields: list[dict[str, str]] = [
         {"label": "Harga", "value": ""},
     ]
+
+    # --- STATE TABEL KUSTOM MENU LAINNYA (TAHAP 5) ---
+    custom_tables: list[dict[str, Any]] = []
+    active_custom_table_id: str = ""
+
+    # Modal Buat Tabel Kustom
+    custom_table_modal_open: bool = False
+    custom_table_name_input: str = ""
+    custom_table_cols_draft: list[dict[str, str]] = [
+        {"label": "Nama", "type": "Teks"},
+    ]
+    custom_table_error: str = ""
+    is_saving_custom_table: bool = False
+
+    # Modal Tambah Kolom ke Tabel Kustom Aktif
+    add_column_modal_open: bool = False
+    add_column_label_input: str = ""
+    add_column_type_input: str = "Teks"
+    add_column_error: str = ""
+    is_saving_column: bool = False
+
+    # Dialog Hapus Tabel Kustom
+    delete_table_dialog_open: bool = False
+    table_to_delete_id: str = ""
+    table_to_delete_name: str = ""
+    delete_table_error: str = ""
+    is_deleting_table: bool = False
 
     @rx.var(cache=True)
     def form_is_komputer_backup(self) -> bool:
@@ -320,6 +362,345 @@ class AssetState(rx.State):
         updated = dict(self.form_attributes)
         updated["id_pc_terhubung"] = ", ".join(updated_list)
         self.form_attributes = updated
+
+    @rx.var(cache=True)
+    def custom_column_type_options(self) -> list[str]:
+        return list(CUSTOM_COLUMN_TYPES)
+
+    @rx.var(cache=True)
+    def has_custom_tables(self) -> bool:
+        return len(self.custom_tables) > 0
+
+    @rx.var(cache=True)
+    def custom_table_tabs(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for tbl in self.custom_tables:
+            tid = str(tbl.get("id", ""))
+            result.append(
+                {
+                    "key": tid,
+                    "label": str(tbl.get("nama", "")),
+                    "count": int(tbl.get("item_count", 0) or 0),
+                }
+            )
+        return result
+
+    def _find_custom_table_by_id(self, table_id: str) -> dict[str, Any]:
+        target = (table_id or "").strip()
+        for tbl in self.custom_tables:
+            if str(tbl.get("id", "")) == target:
+                return _to_plain(tbl)
+        return _to_plain(self.custom_tables[0]) if self.custom_tables else {}
+
+    @rx.var(cache=True)
+    def active_custom_table(self) -> dict[str, Any]:
+        return self._find_custom_table_by_id(self.active_custom_table_id)
+
+    @rx.var(cache=True)
+    def active_custom_table_name(self) -> str:
+        return str(self.active_custom_table.get("nama") or "")
+
+    @rx.var(cache=True)
+    def active_custom_table_item_count(self) -> int:
+        return int(self.active_custom_table.get("item_count") or 0)
+
+    @rx.var(cache=True)
+    def active_custom_table_can_delete(self) -> bool:
+        return bool(self.active_custom_table) and self.active_custom_table_item_count == 0
+
+    @rx.var(cache=True)
+    def active_custom_table_columns(self) -> list[dict[str, str]]:
+        cols = self.active_custom_table.get("columns") or []
+        return [
+            {
+                "key": str(c.get("key") or ""),
+                "label": str(c.get("label") or c.get("key") or ""),
+                "type": str(c.get("type") or "Teks"),
+            }
+            for c in cols
+            if isinstance(c, dict)
+        ]
+
+    @rx.var(cache=True)
+    def active_custom_table_rows(self) -> list[CustomTableRowDef]:
+        cols = self.active_custom_table_columns
+        rows: list[CustomTableRowDef] = []
+        for item in self.items:
+            cv = item.get("custom_values")
+            if not isinstance(cv, dict):
+                attrs = item.get("attributes") or {}
+                raw_cv = attrs.get("custom_values")
+                cv = raw_cv if isinstance(raw_cv, dict) else {}
+            cells: list[str] = []
+            for col_def in cols:
+                disp = format_custom_value_display(col_def["type"], cv.get(col_def["key"], ""))
+                cells.append(disp if disp else "—")
+            rows.append(
+                {
+                    "id_aset": str(item.get("id_aset") or ""),
+                    "nama_aset": str(item.get("nama_aset") or ""),
+                    "cells": cells,
+                }
+            )
+        return rows
+
+    @rx.var(cache=True)
+    def form_custom_table_name_options(self) -> list[str]:
+        return [str(t.get("nama") or "") for t in self.custom_tables if str(t.get("nama") or "")]
+
+    @rx.var(cache=True)
+    def form_selected_custom_table(self) -> dict[str, Any]:
+        if not self.form_custom_table_id:
+            return {}
+        for tbl in self.custom_tables:
+            if str(tbl.get("id", "")) == self.form_custom_table_id:
+                return _to_plain(tbl)
+        return {}
+
+    @rx.var(cache=True)
+    def form_selected_custom_table_name(self) -> str:
+        return str(self.form_selected_custom_table.get("nama") or self.form_custom_table_name or "")
+
+    @rx.var(cache=True)
+    def form_custom_column_inputs(self) -> list[dict[str, str]]:
+        tbl = self.form_selected_custom_table
+        cols = tbl.get("columns") or []
+        result: list[dict[str, str]] = []
+        for col_def in cols:
+            if not isinstance(col_def, dict):
+                continue
+            key = str(col_def.get("key") or "")
+            label = str(col_def.get("label") or key)
+            col_type = str(col_def.get("type") or "Teks")
+            raw_v = self.form_custom_values.get(key, "")
+            result.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "type": col_type,
+                    "value": raw_v or "",
+                }
+            )
+        return result
+
+    @rx.event
+    def select_form_custom_table_by_name(self, table_name: str) -> None:
+        target = (table_name or "").strip().lower()
+        for tbl in self.custom_tables:
+            if str(tbl.get("nama") or "").strip().lower() == target:
+                tid = str(tbl.get("id", ""))
+                self.form_custom_table_id = tid
+                self.form_custom_table_name = str(tbl.get("nama") or "")
+                cols = tbl.get("columns") or []
+                self.form_custom_values = {
+                    str(c.get("key") or ""): self.form_custom_values.get(
+                        str(c.get("key") or ""), ""
+                    )
+                    for c in cols
+                    if isinstance(c, dict) and c.get("key")
+                }
+                return
+
+    @rx.event
+    def set_form_custom_value(self, col_key: str, val: str) -> None:
+        updated = dict(self.form_custom_values)
+        updated[col_key] = val
+        self.form_custom_values = updated
+
+    @rx.event
+    async def select_custom_table_tab(self, table_id: str) -> None:
+        tid = (table_id or "").strip()
+        if not tid or self.active_custom_table_id == tid:
+            return
+        self.active_custom_table_id = tid
+        self.active_tab = tid
+        self.page = 1
+        self.selected_ids = []
+        await self.fetch_assets()
+
+    @rx.event
+    def open_create_custom_table_modal(self) -> None:
+        self.custom_table_name_input = ""
+        self.custom_table_cols_draft = [
+            {"label": "Nama", "type": "Teks"},
+            {"label": "Lokasi", "type": "Teks"},
+            {"label": "Keterangan", "type": "Teks"},
+        ]
+        self.custom_table_error = ""
+        self.is_saving_custom_table = False
+        self.custom_table_modal_open = True
+
+    @rx.event
+    def close_create_custom_table_modal(self) -> None:
+        if self.is_saving_custom_table:
+            return
+        self.custom_table_modal_open = False
+        self.custom_table_error = ""
+
+    @rx.event
+    def set_custom_table_name_input(self, val: str) -> None:
+        self.custom_table_name_input = val
+
+    @rx.event
+    def add_custom_table_col_draft(self) -> None:
+        self.custom_table_cols_draft = [
+            *self.custom_table_cols_draft,
+            {"label": "", "type": "Teks"},
+        ]
+
+    @rx.event
+    def remove_custom_table_col_draft(self, idx: int) -> None:
+        if len(self.custom_table_cols_draft) <= 1:
+            return
+        self.custom_table_cols_draft = [
+            dict(r) for i, r in enumerate(self.custom_table_cols_draft) if i != idx
+        ]
+
+    @rx.event
+    def set_custom_table_col_draft_label(self, idx: int, val: str) -> None:
+        rows = [dict(r) for r in self.custom_table_cols_draft]
+        if 0 <= idx < len(rows):
+            rows[idx]["label"] = val
+            self.custom_table_cols_draft = rows
+
+    @rx.event
+    def set_custom_table_col_draft_type(self, idx: int, val: str) -> None:
+        rows = [dict(r) for r in self.custom_table_cols_draft]
+        if 0 <= idx < len(rows):
+            rows[idx]["type"] = val
+            self.custom_table_cols_draft = rows
+
+    @rx.event
+    async def submit_create_custom_table(self) -> None:
+        if self.is_saving_custom_table:
+            return
+        nama = self.custom_table_name_input.strip()
+        if not nama:
+            self.custom_table_error = "Nama tabel wajib diisi."
+            return
+        cleaned_cols: list[dict[str, str]] = []
+        seen_labels: set[str] = set()
+        for row in self.custom_table_cols_draft:
+            lbl = (row.get("label") or "").strip()
+            ctype = (row.get("type") or "Teks").strip()
+            if not lbl:
+                continue
+            if lbl.lower() in seen_labels:
+                self.custom_table_error = f"Nama kolom '{lbl}' tidak boleh duplikat."
+                return
+            seen_labels.add(lbl.lower())
+            cleaned_cols.append({"label": lbl, "type": ctype})
+        if not cleaned_cols:
+            self.custom_table_error = "Minimal satu kolom wajib diisi."
+            return
+
+        self.is_saving_custom_table = True
+        self.custom_table_error = ""
+        try:
+            created = await api_client.create_custom_table(
+                {"nama": nama, "columns": cleaned_cols}
+            )
+            new_tid = str(created.get("id", ""))
+            self.custom_table_modal_open = False
+            self.custom_table_name_input = ""
+            if new_tid:
+                self.active_custom_table_id = new_tid
+                self.active_tab = new_tid
+                self.page = 1
+            await self.fetch_assets()
+        except Exception as exc:
+            self.custom_table_error = str(exc) or "Gagal membuat tabel kustom."
+        finally:
+            self.is_saving_custom_table = False
+
+    @rx.event
+    def open_add_column_modal(self) -> None:
+        if not self.active_custom_table_id:
+            return
+        self.add_column_label_input = ""
+        self.add_column_type_input = "Teks"
+        self.add_column_error = ""
+        self.is_saving_column = False
+        self.add_column_modal_open = True
+
+    @rx.event
+    def close_add_column_modal(self) -> None:
+        if self.is_saving_column:
+            return
+        self.add_column_modal_open = False
+        self.add_column_error = ""
+
+    @rx.event
+    def set_add_column_label_input(self, val: str) -> None:
+        self.add_column_label_input = val
+
+    @rx.event
+    def set_add_column_type_input(self, val: str) -> None:
+        self.add_column_type_input = val
+
+    @rx.event
+    async def submit_add_column(self) -> None:
+        if self.is_saving_column or not self.active_custom_table_id:
+            return
+        label = self.add_column_label_input.strip()
+        if not label:
+            self.add_column_error = "Nama kolom wajib diisi."
+            return
+        self.is_saving_column = True
+        self.add_column_error = ""
+        try:
+            await api_client.add_custom_table_column(
+                int(self.active_custom_table_id),
+                {"label": label, "type": self.add_column_type_input or "Teks"},
+            )
+            self.add_column_modal_open = False
+            self.add_column_label_input = ""
+            await self.fetch_assets()
+        except Exception as exc:
+            self.add_column_error = str(exc) or "Gagal menambahkan kolom."
+        finally:
+            self.is_saving_column = False
+
+    @rx.event
+    def open_delete_custom_table_dialog(self) -> None:
+        tbl = self.active_custom_table
+        if not tbl:
+            return
+        self.table_to_delete_id = str(tbl.get("id", ""))
+        self.table_to_delete_name = str(tbl.get("nama", ""))
+        self.delete_table_error = ""
+        self.is_deleting_table = False
+        self.delete_table_dialog_open = True
+
+    @rx.event
+    def close_delete_custom_table_dialog(self) -> None:
+        if self.is_deleting_table:
+            return
+        self.delete_table_dialog_open = False
+        self.delete_table_error = ""
+        self.table_to_delete_id = ""
+        self.table_to_delete_name = ""
+
+    @rx.event
+    async def execute_delete_custom_table(self) -> None:
+        if self.is_deleting_table or not self.table_to_delete_id:
+            return
+        self.is_deleting_table = True
+        self.delete_table_error = ""
+        try:
+            deleted_id = self.table_to_delete_id
+            await api_client.delete_custom_table(int(deleted_id))
+            self.delete_table_dialog_open = False
+            self.table_to_delete_id = ""
+            self.table_to_delete_name = ""
+            if self.active_custom_table_id == deleted_id:
+                self.active_custom_table_id = ""
+                self.active_tab = ""
+            await self.fetch_assets()
+        except Exception as exc:
+            self.delete_table_error = str(exc) or "Gagal menghapus tabel kustom."
+        finally:
+            self.is_deleting_table = False
 
     @rx.event
     def set_form_custom_table_name(self, val: str) -> None:
@@ -833,6 +1214,32 @@ class AssetState(rx.State):
         if not item:
             return []
         kategori = str(item.get("kategori", ""))
+        if kategori.strip().lower() in ("lainnya", "aset lain"):
+            attrs_item: dict[str, Any] = item.get("attributes") or {}
+            cv = item.get("custom_values")
+            if not isinstance(cv, dict):
+                cv = (
+                    attrs_item.get("custom_values")
+                    if isinstance(attrs_item.get("custom_values"), dict)
+                    else {}
+                )
+            tid = item.get("custom_table_id") or attrs_item.get("custom_table_id")
+            tbl = self._find_custom_table_by_id(str(tid)) if tid is not None else {}
+            cols = tbl.get("columns") or []
+            if cols:
+                rows_ct: list[dict[str, str]] = [
+                    {
+                        "label": "Tabel Kustom",
+                        "value": str(tbl.get("nama") or item.get("kategori_kustom") or "—"),
+                    }
+                ]
+                for col_def in cols:
+                    ckey = str(col_def.get("key") or "")
+                    clbl = str(col_def.get("label") or ckey)
+                    ctype = str(col_def.get("type") or "Teks")
+                    disp = format_custom_value_display(ctype, cv.get(ckey, ""))
+                    rows_ct.append({"label": clbl, "value": disp or "—"})
+                return rows_ct
         cfg = get_config_for_category_name(kategori)
         if not cfg or not cfg["fields"]:
             return [{"label": "Spesifikasi Khusus", "value": "Tidak ada atribut khusus"}]
@@ -954,6 +1361,13 @@ class AssetState(rx.State):
         ):
             if self.active_tab not in ("Digunakan", "Tidak Digunakan"):
                 self.active_tab = "Digunakan"
+        elif new_slug == "lainnya":
+            tables = await api_client.get_custom_tables()
+            self.custom_tables = tables
+            valid_ids = {str(t.get("id", "")) for t in tables}
+            if self.active_custom_table_id not in valid_ids:
+                self.active_custom_table_id = str(tables[0]["id"]) if tables else ""
+            self.active_tab = self.active_custom_table_id
         else:
             self.active_tab = ""
 
@@ -1028,7 +1442,7 @@ class AssetState(rx.State):
 
     def _build_active_filters(self) -> dict[str, Any]:
         """Bangun payload filter aktif yang seragam untuk tabel dan Export CSV."""
-        return {
+        payload: dict[str, Any] = {
             "slug": self.current_slug,
             "category": self.current_slug,
             "group": "" if self.active_group == "all" else self.active_group,
@@ -1046,6 +1460,10 @@ class AssetState(rx.State):
             "sort_by": self.sort_by,
             "sort_dir": self.sort_dir,
         }
+        if self.current_slug == "lainnya" and self.active_custom_table_id:
+            payload["custom_table_id"] = self.active_custom_table_id
+            payload["tab"] = self.active_custom_table_id
+        return payload
 
     @rx.event
     async def fetch_assets(self) -> None:
@@ -1053,8 +1471,18 @@ class AssetState(rx.State):
         self.is_loading = True
         # Pastikan seluruh key default sidebar_counts selalu ada
         self.sidebar_counts = {**_DEFAULT_SIDEBAR_COUNTS, **(self.sidebar_counts or {})}
-        filters = self._build_active_filters()
         try:
+            if self.current_slug == "lainnya":
+                tables = await api_client.get_custom_tables()
+                self.custom_tables = tables
+                valid_ids = {str(t.get("id", "")) for t in tables}
+                if self.active_custom_table_id not in valid_ids:
+                    self.active_custom_table_id = str(tables[0]["id"]) if tables else ""
+                    self.active_tab = self.active_custom_table_id
+            elif not self.current_slug:
+                self.custom_tables = await api_client.get_custom_tables()
+
+            filters = self._build_active_filters()
             res = await api_client.get_assets(
                 filters=filters,
                 page=self.page,
@@ -1063,6 +1491,14 @@ class AssetState(rx.State):
             self.items = res.get("items", [])
             self.total = int(res.get("total", 0))
             self.tab_counts = res.get("tab_counts", {})
+            if self.current_slug == "lainnya" and isinstance(res.get("custom_tables"), list):
+                self.custom_tables = list(res["custom_tables"])
+                valid_ids = {str(t.get("id", "")) for t in self.custom_tables}
+                if self.active_custom_table_id not in valid_ids:
+                    self.active_custom_table_id = (
+                        str(self.custom_tables[0]["id"]) if self.custom_tables else ""
+                    )
+                    self.active_tab = self.active_custom_table_id
             if self.current_slug and isinstance(res.get("category_kpi"), dict):
                 self.category_kpi = {
                     **_EMPTY_CATEGORY_KPI,
@@ -1306,7 +1742,26 @@ class AssetState(rx.State):
             self.form_status = "Digunakan"
 
         self.form_kondisi = "" if kategori == "Furnitur" else "Baik"
-        self.form_custom_table_name = ""
+        if kategori == "Lainnya":
+            if USE_MOCK:
+                self.custom_tables = api_client.get_custom_tables_sync()
+            if self.custom_tables:
+                chosen = self._find_custom_table_by_id(self.active_custom_table_id)
+                self.form_custom_table_id = str(chosen.get("id", ""))
+                self.form_custom_table_name = str(chosen.get("nama", ""))
+                self.form_custom_values = {
+                    str(c.get("key") or ""): ""
+                    for c in (chosen.get("columns") or [])
+                    if isinstance(c, dict) and c.get("key")
+                }
+            else:
+                self.form_custom_table_id = ""
+                self.form_custom_table_name = ""
+                self.form_custom_values = {}
+        else:
+            self.form_custom_table_id = ""
+            self.form_custom_table_name = ""
+            self.form_custom_values = {}
         self.form_custom_fields = [{"label": "Harga", "value": ""}]
 
         attrs: dict[str, Any] = {
@@ -1437,12 +1892,17 @@ class AssetState(rx.State):
                 if not str(attrs.get(req_k, "")).strip():
                     missing.append((req_k, req_lbl))
         else:
-            if not self.form_custom_table_name.strip():
-                missing.append(("kategori_kustom", "Nama Tabel / Kategori Kustom"))
-            if not nama_val:
-                missing.append(("nama_aset", "Nama Item / Barang"))
+            if not self.form_custom_table_id.strip():
+                missing.append(("custom_table_id", "Tabel Kustom"))
+            else:
+                has_any_val = any(
+                    (v or "").strip() != ""
+                    for v in (self.form_custom_values or {}).values()
+                )
+                if not has_any_val:
+                    missing.append(("custom_values", "Minimal satu kolom data"))
 
-        if not lokasi_val:
+        if kat != "Lainnya" and not lokasi_val:
             missing.append(("lokasi", "Lokasi"))
 
         return missing
@@ -1461,6 +1921,8 @@ class AssetState(rx.State):
         self.duplicate_count_form = 1
         if USE_MOCK or not self.computer_id_options:
             self.computer_id_options = api_client.get_computer_ids_sync()
+        if USE_MOCK:
+            self.custom_tables = api_client.get_custom_tables_sync()
 
         cfg = get_config_by_slug(self.current_slug)
         if cfg:
@@ -1642,9 +2104,53 @@ class AssetState(rx.State):
                 if jf:
                     attrs["jenis_furnitur"] = jf
         elif kategori == "Lainnya":
-            self.form_custom_table_name = _clean_display(
-                attrs.get("kategori_kustom") or plain_item.get("kategori_kustom")
+            if USE_MOCK:
+                self.custom_tables = api_client.get_custom_tables_sync()
+            raw_tid = plain_item.get("custom_table_id")
+            if raw_tid is None:
+                raw_tid = raw_attrs.get("custom_table_id")
+            matched_tbl: dict[str, Any] = {}
+            if raw_tid not in (None, "", "—"):
+                for t in self.custom_tables:
+                    if str(t.get("id", "")) == str(raw_tid):
+                        matched_tbl = _to_plain(t)
+                        break
+            if not matched_tbl:
+                fallback_tbl_name = _clean_display(
+                    raw_attrs.get("kategori_kustom") or plain_item.get("kategori_kustom")
+                )
+                for t in self.custom_tables:
+                    if str(t.get("nama") or "").strip().lower() == fallback_tbl_name.lower():
+                        matched_tbl = _to_plain(t)
+                        break
+
+            self.form_custom_table_id = str(matched_tbl.get("id") or (raw_tid or ""))
+            self.form_custom_table_name = str(
+                matched_tbl.get("nama")
+                or _clean_display(
+                    raw_attrs.get("kategori_kustom") or plain_item.get("kategori_kustom")
+                )
             )
+            raw_cv = plain_item.get("custom_values")
+            if not isinstance(raw_cv, dict):
+                raw_cv = (
+                    raw_attrs.get("custom_values")
+                    if isinstance(raw_attrs.get("custom_values"), dict)
+                    else {}
+                )
+            populated_cv: dict[str, str] = {}
+            for col_def in (matched_tbl.get("columns") or []):
+                if not isinstance(col_def, dict):
+                    continue
+                ckey = str(col_def.get("key") or "")
+                if not ckey:
+                    continue
+                val_raw = raw_cv.get(ckey, "")
+                populated_cv[ckey] = "" if val_raw is None else str(val_raw)
+            for k_extra, v_extra in raw_cv.items():
+                if k_extra not in populated_cv:
+                    populated_cv[str(k_extra)] = "" if v_extra is None else str(v_extra)
+            self.form_custom_values = populated_cv
 
         self.form_attributes = attrs
 
@@ -1664,7 +2170,9 @@ class AssetState(rx.State):
                 "status": self.form_status,
                 "digunakan_oleh": self.form_digunakan_oleh,
                 "catatan": self.form_catatan,
+                "custom_table_id": self.form_custom_table_id,
                 "custom_table_name": self.form_custom_table_name,
+                "custom_values": _to_plain(self.form_custom_values),
                 "custom_fields": _to_plain(self.form_custom_fields),
                 "attributes": _to_plain(attrs),
             }
@@ -1842,6 +2350,8 @@ class AssetState(rx.State):
         user_val = self.form_digunakan_oleh.strip()
         nama_input = self.form_nama_aset.strip()
         status_final = self.form_status
+        custom_lokasi = ""
+        custom_catatan = ""
 
         if kat == "Komputer":
             attrs["jenis"] = sub or "Operasional"
@@ -1910,38 +2420,63 @@ class AssetState(rx.State):
                 f"{attrs.get('jenis_perangkat', '')} {attrs.get('merk_tipe', '')}"
             ).strip()
         else:
-            tbl_name = self.form_custom_table_name.strip()
-            clean_custom: list[dict[str, str]] = []
-            summary_parts: list[str] = []
-            for row in self.form_custom_fields:
-                lbl = row.get("label", "").strip()
-                val = row.get("value", "").strip()
-                if lbl:
-                    clean_custom.append({"label": lbl, "value": val or "—"})
-                    summary_parts.append(f"{lbl}: {val or '—'}")
-            attrs["kategori_kustom"] = tbl_name
-            attrs["custom_fields"] = clean_custom
-            attrs["ringkasan_kolom_kustom"] = (
-                " · ".join(summary_parts) if summary_parts else "—"
+            selected_tbl = self.form_selected_custom_table
+            if not selected_tbl:
+                self.form_error = "Pilih tabel kustom terlebih dahulu."
+                return None
+            tbl_id_int = int(selected_tbl["id"])
+            tbl_name = str(selected_tbl.get("nama") or "")
+            tbl_cols = list(selected_tbl.get("columns") or [])
+            try:
+                coerced_cv = validate_and_coerce_custom_values(
+                    tbl_cols,
+                    _to_plain(self.form_custom_values or {}),
+                )
+            except ValueError as exc:
+                self.form_error = str(exc)
+                return None
+            sem = extract_semantic_custom_fields(tbl_cols, coerced_cv)
+            nama_final = (
+                sem["nama"]
+                if (sem["has_nama_col"] and sem["nama"])
+                else (sem["first_nonempty"] or nama_input or tbl_name)
             )
-            nama_final = nama_input
+            custom_lokasi = (
+                normalize_custom_location(sem["lokasi"])
+                if sem["has_lokasi_col"]
+                else normalize_custom_location(self.form_lokasi)
+            )
+            custom_catatan = (
+                sem["keterangan"]
+                if sem["has_keterangan_col"]
+                else self.form_catatan.strip()
+            )
+            summary_str = build_custom_summary(tbl_cols, coerced_cv)
+            attrs["custom_table_id"] = tbl_id_int
+            attrs["kategori_kustom"] = tbl_name
+            attrs["custom_values"] = coerced_cv
+            attrs["ringkasan_kolom_kustom"] = summary_str
             status_final = "Digunakan"
 
         if not is_edit:
-            return {
+            payload_add: dict[str, Any] = {
                 "nama_aset": nama_final,
                 "kategori": kat,
                 "sn_pid": self.form_sn_pid.strip(),
                 "tanggal_masuk_gudang": self.form_tanggal_masuk.strip(),
                 "tanggal_keluar_gudang": self.form_tanggal_keluar.strip(),
                 "kepemilikan": self.form_kepemilikan,
-                "lokasi": self.form_lokasi,
+                "lokasi": custom_lokasi if kat == "Lainnya" else self.form_lokasi,
                 "kondisi": self.form_kondisi,
                 "status": status_final,
                 "digunakan_oleh": user_val,
-                "catatan": self.form_catatan.strip(),
+                "catatan": custom_catatan if kat == "Lainnya" else self.form_catatan.strip(),
                 "attributes": attrs,
             }
+            if kat == "Lainnya":
+                payload_add["custom_table_id"] = int(attrs["custom_table_id"])
+                payload_add["custom_values"] = attrs["custom_values"]
+            return payload_add
 
         # Mode EDIT: hanya sertakan field yang benar-benar diubah oleh pengguna
         orig = _to_plain(self.form_orig_item or {})
@@ -2020,7 +2555,14 @@ class AssetState(rx.State):
         # Hitung diff atribut yang benar-benar diubah
         attrs_diff: dict[str, Any] = {}
         for k, v in attrs.items():
-            if k in ("status_cctv", "kategori_kustom", "custom_fields", "ringkasan_kolom_kustom"):
+            if k in (
+                "status_cctv",
+                "custom_table_id",
+                "kategori_kustom",
+                "custom_values",
+                "custom_fields",
+                "ringkasan_kolom_kustom",
+            ):
                 continue
             if v != snap_attrs.get(k):
                 attrs_diff[k] = v
@@ -2028,23 +2570,33 @@ class AssetState(rx.State):
         if kat == "CCTV" and self.form_status != snap.get("status"):
             attrs_diff["status_cctv"] = self.form_status
 
+        custom_changed = False
         if kat == "Lainnya":
-            snap_tbl = str(snap.get("custom_table_name") or "").strip()
-            if self.form_custom_table_name.strip() != snap_tbl:
+            snap_tid = str(snap.get("custom_table_id") or "").strip()
+            snap_cv = _to_plain(snap.get("custom_values") or {})
+            cur_cv = _to_plain(self.form_custom_values or {})
+            if self.form_custom_table_id.strip() != snap_tid or cur_cv != snap_cv or kat_changed:
+                custom_changed = True
+                edit_payload["custom_table_id"] = int(attrs["custom_table_id"])
+                edit_payload["custom_values"] = attrs["custom_values"]
+                edit_payload["lokasi"] = custom_lokasi
+                edit_payload["catatan"] = custom_catatan
+                attrs_diff["custom_table_id"] = int(attrs["custom_table_id"])
                 attrs_diff["kategori_kustom"] = attrs.get("kategori_kustom", "")
-            if _to_plain(self.form_custom_fields) != snap.get("custom_fields"):
-                attrs_diff["custom_fields"] = attrs.get("custom_fields", [])
+                attrs_diff["custom_values"] = attrs["custom_values"]
                 attrs_diff["ringkasan_kolom_kustom"] = attrs.get("ringkasan_kolom_kustom", "—")
 
         # Perbarui nama_aset hanya jika pengguna mengubah field terkait
         name_should_update = False
         if kat_changed:
             name_should_update = True
-        elif kat in ("Komputer", "Lainnya"):
+        elif kat == "Komputer":
             if nama_input != str(snap.get("nama_aset") or "").strip():
                 name_should_update = True
-            elif kat == "Komputer" and sub_changed and sub == "Backup":
+            elif sub_changed and sub == "Backup":
                 name_should_update = True
+        elif kat == "Lainnya":
+            name_should_update = custom_changed
         elif kat == "Laptop":
             name_should_update = ("merk" in attrs_diff) or ("digunakan_oleh" in edit_payload)
         elif kat == "Monitor":

@@ -9,7 +9,12 @@ import itam_pro.services.api_client as api_client_module
 import itam_pro.states.asset_state as asset_state_module
 from itam_pro.services.api_client import api_client
 from itam_pro.services.mock.ip_mock import MOCK_IP_ENTRIES, query_mock_ip_entries
-from itam_pro.services.mock.seed import MOCK_ASSETS, flatten_asset_row
+from itam_pro.services.mock.seed import (
+    MOCK_ASSETS,
+    MOCK_CUSTOM_TABLES,
+    create_mock_custom_table,
+    flatten_asset_row,
+)
 from itam_pro.states.asset_state import AssetState
 from itam_pro.states.ip_state import IPState
 
@@ -277,7 +282,17 @@ def test_edit_linked_ip_preserves_asset_id_and_handles_errors(
 def test_tahap3_all_13_menus_add_edit_delete_and_cctv_furnitur_preserved() -> None:
     """Tahap 3: Tambah, edit, hapus semua 13 menu di mode mock; CCTV & Furnitur tidak dikonversi."""
     original_snapshot = deepcopy(MOCK_ASSETS)
+    original_tables = deepcopy(MOCK_CUSTOM_TABLES)
     try:
+        MOCK_CUSTOM_TABLES.clear()
+        create_mock_custom_table(
+            "Obeng",
+            [
+                {"label": "Nama", "type": "Teks"},
+                {"label": "Harga", "type": "Rupiah"},
+                {"label": "Lokasi", "type": "Teks"},
+            ],
+        )
         state = AssetState()
 
         def _create_and_verify(setup_fn, slug: str, expected_prefix: str) -> str:
@@ -381,10 +396,10 @@ def test_tahap3_all_13_menus_add_edit_delete_and_cctv_furnitur_preserved() -> No
             s.set_form_lokasi("Blok 14")
 
         def _setup_lainnya(s: AssetState) -> None:
-            s.set_form_custom_table_name("Obeng")
-            s.set_form_nama_aset("Obeng Set Tekiro")
-            s.set_custom_field_value(0, "Rp 75.000")
-            s.set_form_lokasi("Blok 12")
+            s.select_form_custom_table_by_name("Obeng")
+            s.set_form_custom_value("nama", "Obeng Set Tekiro")
+            s.set_form_custom_value("harga", "Rp 75.000")
+            s.set_form_custom_value("lokasi", "Blok 12")
 
         cases = [
             (_setup_komputer, "komputer", "PC"),
@@ -437,6 +452,7 @@ def test_tahap3_all_13_menus_add_edit_delete_and_cctv_furnitur_preserved() -> No
             assert all(a["id_aset"] != cid for a in MOCK_ASSETS)
     finally:
         MOCK_ASSETS[:] = original_snapshot
+        MOCK_CUSTOM_TABLES[:] = original_tables
 
 
 def test_tahap3_keputusan_2_3_4_5_7_and_filters() -> None:
@@ -535,6 +551,7 @@ def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
     )
 
     original_snapshot = deepcopy(MOCK_ASSETS)
+    original_tables = deepcopy(MOCK_CUSTOM_TABLES)
     original_counters = deepcopy(_PREFIX_COUNTERS)
     today = date.today()
 
@@ -544,6 +561,7 @@ def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
 
     try:
         MOCK_ASSETS.clear()
+        MOCK_CUSTOM_TABLES.clear()
 
         # 1. Laptop (12 unit)
         for i in range(1, 13):
@@ -667,18 +685,31 @@ def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
                 }
             )
 
-        # 8. Lainnya (12 unit: 3 kategori kustom, Bor ditambahkan paling akhir -> terbaru)
+        # 8. Lainnya (12 unit across 3 tabel kustom: Obeng, Tangga, Bor -> terbaru Bor)
+        table_ids: dict[str, int] = {}
+        for tbl_name in ("Obeng", "Tangga", "Bor"):
+            created_tbl = create_mock_custom_table(
+                tbl_name,
+                [
+                    {"label": "Nama", "type": "Teks"},
+                    {"label": "Harga", "type": "Rupiah"},
+                    {"label": "Lokasi", "type": "Teks"},
+                    {"label": "Keterangan", "type": "Teks"},
+                ],
+            )
+            table_ids[tbl_name] = int(created_tbl["id"])
+
         for idx, ck in enumerate(["Obeng"] * 5 + ["Tangga"] * 4 + ["Bor"] * 3, start=1):
             create_mock_assets(
                 {
-                    "nama_aset": f"Alat {idx}",
                     "kategori": "Lainnya",
-                    "lokasi": "Blok 12" if idx <= 11 else "",
                     "status": "Digunakan",
-                    "catatan": f"Ket {idx}" if idx <= 9 else "",
-                    "attributes": {
-                        "kategori_kustom": ck,
-                        "ringkasan_kolom_kustom": f"Harga: Rp {idx * 5000}",
+                    "custom_table_id": table_ids[ck],
+                    "custom_values": {
+                        "nama": f"Alat {idx}",
+                        "harga": idx * 5000,
+                        "lokasi": "Blok 12" if idx <= 11 else "",
+                        "keterangan": f"Ket {idx}" if idx <= 9 else "",
                     },
                 }
             )
@@ -757,5 +788,6 @@ def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
             assert len(data_rows) == expected_rows, f"Baris CSV {slug} = {len(data_rows)}"
     finally:
         MOCK_ASSETS[:] = original_snapshot
+        MOCK_CUSTOM_TABLES[:] = original_tables
         _PREFIX_COUNTERS.clear()
         _PREFIX_COUNTERS.update(original_counters)

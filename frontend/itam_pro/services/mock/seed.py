@@ -7,11 +7,13 @@ dan `parent_asset_id`.
 import csv
 import io
 import os
+import re
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from itam_pro.services.category_config import (
+    CUSTOM_COLUMN_TYPES,
     get_config_by_slug,
     get_prefix_for_category,
 )
@@ -736,6 +738,386 @@ _PREFIX_COUNTERS: dict[str, int] = {
     "AST": 0,
 }
 
+# Penyimpanan definisi tabel kustom menu Lainnya di mode mock
+MOCK_CUSTOM_TABLES: list[dict[str, Any]] = []
+_CUSTOM_TABLE_COUNTER: int = 0
+_CUSTOM_COLUMN_TYPE_MAP: dict[str, str] = {t.lower(): t for t in CUSTOM_COLUMN_TYPES}
+
+
+def slugify_custom_key(label: str, fallback: str = "kolom") -> str:
+    """Konversi label kolom/tabel kustom menjadi key snake_case."""
+    cleaned = re.sub(r"[^a-z0-9]+", "_", (label or "").strip().lower()).strip("_")
+    return cleaned or fallback
+
+
+def normalize_custom_column_type(raw_type: str) -> str:
+    """Validasi tipe kolom tabel kustom (Teks, Angka, Tanggal, Rupiah)."""
+    cleaned = (raw_type or "").strip().lower()
+    if cleaned not in _CUSTOM_COLUMN_TYPE_MAP:
+        raise ValueError(
+            f"Tipe kolom '{raw_type}' tidak valid. "
+            f"Pilih salah satu: {', '.join(CUSTOM_COLUMN_TYPES)}"
+        )
+    return _CUSTOM_COLUMN_TYPE_MAP[cleaned]
+
+
+def normalize_custom_location(raw: Any) -> str:
+    """Normalisasi lokasi untuk item tabel kustom tanpa mengisi nilai default diam-diam."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or cleaned in ("-", "—"):
+        return ""
+    return normalize_mock_location(cleaned)
+
+
+def validate_and_coerce_custom_values(
+    columns: list[dict[str, Any]],
+    raw_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Validasi dan konversi nilai tiap kolom kustom sesuai tipe (Teks, Angka, Tanggal, Rupiah)."""
+    incoming = dict(raw_values or {})
+    col_by_key: dict[str, dict[str, Any]] = {}
+    for col_def in columns:
+        key = str(col_def.get("key") or "").strip()
+        if key:
+            col_by_key[key] = col_def
+
+    normalized: dict[str, Any] = {}
+    matched_raw_keys: set[str] = set()
+
+    for key, col_def in col_by_key.items():
+        label = str(col_def.get("label") or key).strip()
+        col_type = normalize_custom_column_type(str(col_def.get("type") or "Teks"))
+        raw_val: Any = None
+        if key in incoming:
+            raw_val = incoming[key]
+            matched_raw_keys.add(key)
+        else:
+            for rk, rv in incoming.items():
+                if rk.strip().lower() == label.lower():
+                    raw_val = rv
+                    matched_raw_keys.add(rk)
+                    break
+
+        if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+            normalized[key] = ""
+            continue
+
+        if col_type == "Teks":
+            normalized[key] = str(raw_val).strip()
+        elif col_type == "Angka":
+            if isinstance(raw_val, bool):
+                raise ValueError(f"Kolom '{label}' harus berupa angka")
+            if isinstance(raw_val, (int, float)):
+                normalized[key] = int(raw_val) if float(raw_val).is_integer() else float(raw_val)
+            else:
+                txt = str(raw_val).strip().replace(",", ".")
+                try:
+                    num = float(txt)
+                except ValueError as exc:
+                    raise ValueError(f"Kolom '{label}' harus berupa angka") from exc
+                normalized[key] = int(num) if num.is_integer() else num
+        elif col_type == "Rupiah":
+            if isinstance(raw_val, bool):
+                raise ValueError(f"Kolom '{label}' harus berupa nominal Rupiah")
+            if isinstance(raw_val, (int, float)):
+                if raw_val < 0:
+                    raise ValueError(f"Kolom '{label}' tidak boleh negatif")
+                normalized[key] = round(raw_val)
+            else:
+                txt = re.sub(r"(?i)rp\.?", "", str(raw_val)).strip()
+                txt = txt.replace(" ", "").replace(".", "")
+                if "," in txt:
+                    txt = txt.split(",", 1)[0]
+                if not txt or not re.fullmatch(r"\d+", txt):
+                    raise ValueError(f"Kolom '{label}' harus berupa nominal Rupiah valid")
+                normalized[key] = int(txt)
+        elif col_type == "Tanggal":
+            if isinstance(raw_val, date):
+                normalized[key] = raw_val.isoformat()
+            else:
+                txt = str(raw_val).strip()
+                try:
+                    parsed_dt = date.fromisoformat(txt[:10])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Kolom '{label}' harus berupa tanggal valid (YYYY-MM-DD)"
+                    ) from exc
+                normalized[key] = parsed_dt.isoformat()
+
+    for rk, rv in incoming.items():
+        if rk not in matched_raw_keys and rk not in normalized:
+            normalized[rk] = rv
+
+    return normalized
+
+
+def format_custom_value_display(col_type: str, val: Any) -> str:
+    """Format nilai kolom kustom untuk ditampilkan pada tabel, drawer, dan CSV."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return ""
+    clean_type = (col_type or "Teks").strip().lower()
+    if clean_type == "rupiah":
+        try:
+            amount = round(float(val))
+            return "Rp " + f"{amount:,}".replace(",", ".")
+        except (TypeError, ValueError):
+            return str(val).strip()
+    if clean_type == "tanggal":
+        return format_tanggal_id(str(val))
+    return str(val).strip()
+
+
+def build_custom_summary(
+    columns: list[dict[str, Any]],
+    custom_values: dict[str, Any],
+) -> str:
+    """Bangun ringkasan teks kolom kustom untuk tampilan di daftar induk Semua Aset."""
+    parts: list[str] = []
+    for col_def in columns:
+        key = str(col_def.get("key") or "")
+        label = str(col_def.get("label") or key)
+        col_type = str(col_def.get("type") or "Teks")
+        disp = format_custom_value_display(col_type, custom_values.get(key))
+        if disp:
+            parts.append(f"{label}: {disp}")
+    return " | ".join(parts) if parts else "—"
+
+
+def extract_semantic_custom_fields(
+    columns: list[dict[str, Any]],
+    custom_values: dict[str, Any],
+) -> dict[str, Any]:
+    """Ekstrak nilai kolom semantik (Nama, Lokasi, Keterangan) bila tersedia pada tabel."""
+    nama_key: str | None = None
+    lokasi_key: str | None = None
+    ket_key: str | None = None
+    first_nonempty = ""
+
+    for col_def in columns:
+        key = str(col_def.get("key") or "").strip()
+        lbl_low = str(col_def.get("label") or key).strip().lower()
+        key_low = key.lower()
+        val_str = str(custom_values.get(key, "") or "").strip()
+        if not first_nonempty and val_str:
+            first_nonempty = val_str
+        if nama_key is None and (
+            lbl_low in ("nama", "nama barang", "nama aset", "nama item")
+            or key_low in ("nama", "nama_barang", "nama_aset", "nama_item")
+        ):
+            nama_key = key
+        if lokasi_key is None and ("lokasi" in lbl_low or "lokasi" in key_low):
+            lokasi_key = key
+        if ket_key is None and (
+            "keterangan" in lbl_low
+            or "catatan" in lbl_low
+            or "keterangan" in key_low
+            or "catatan" in key_low
+        ):
+            ket_key = key
+
+    return {
+        "has_nama_col": nama_key is not None,
+        "nama": str(custom_values.get(nama_key, "") or "").strip() if nama_key else "",
+        "first_nonempty": first_nonempty,
+        "has_lokasi_col": lokasi_key is not None,
+        "lokasi": str(custom_values.get(lokasi_key, "") or "").strip() if lokasi_key else "",
+        "has_keterangan_col": ket_key is not None,
+        "keterangan": str(custom_values.get(ket_key, "") or "").strip() if ket_key else "",
+    }
+
+
+def _find_mock_custom_table(table_id: int | None) -> dict[str, Any] | None:
+    if table_id is None:
+        return None
+    for tbl in MOCK_CUSTOM_TABLES:
+        if int(tbl.get("id", -1)) == table_id:
+            return tbl
+    return None
+
+
+def _count_mock_custom_table_items(table_id: int) -> int:
+    cnt = 0
+    for asset in MOCK_ASSETS:
+        tid = asset.get("custom_table_id")
+        if tid is None:
+            tid = (asset.get("attributes") or {}).get("custom_table_id")
+        if tid is not None and int(tid) == table_id:
+            cnt += 1
+    return cnt
+
+
+def _resolve_mock_columns_def(
+    raw_columns: list[dict[str, Any]],
+    existing_columns: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    if not raw_columns:
+        raise ValueError("Minimal harus ada satu kolom pada tabel kustom")
+    seen_labels: set[str] = set()
+    used_keys: set[str] = set()
+    for old_col in existing_columns or []:
+        k_old = str(old_col.get("key") or "").strip()
+        l_old = str(old_col.get("label") or "").strip()
+        if k_old:
+            used_keys.add(k_old)
+        if l_old:
+            seen_labels.add(l_old.lower())
+
+    resolved: list[dict[str, str]] = []
+    for raw_c in raw_columns:
+        label = str(raw_c.get("label") or "").strip()
+        if not label:
+            raise ValueError("Nama kolom tidak boleh kosong")
+        lbl_low = label.lower()
+        if lbl_low in seen_labels:
+            raise ValueError(f"Kolom '{label}' sudah ada pada tabel ini")
+        seen_labels.add(lbl_low)
+        col_type = normalize_custom_column_type(str(raw_c.get("type") or "Teks"))
+        base_key = slugify_custom_key(str(raw_c.get("key") or label), fallback="kolom")
+        key = base_key
+        suffix = 2
+        while key in used_keys:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+        used_keys.add(key)
+        resolved.append({"key": key, "label": label, "type": col_type})
+    return resolved
+
+
+def list_mock_custom_tables() -> list[dict[str, Any]]:
+    """Kembalikan daftar seluruh definisi tabel kustom mock beserta jumlah barisnya."""
+    result: list[dict[str, Any]] = []
+    for tbl in MOCK_CUSTOM_TABLES:
+        copied = deepcopy(tbl)
+        copied["item_count"] = _count_mock_custom_table_items(int(copied["id"]))
+        result.append(copied)
+    return result
+
+
+def create_mock_custom_table(
+    nama: str,
+    columns: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Buat definisi tabel kustom baru di data mock."""
+    global _CUSTOM_TABLE_COUNTER
+    clean_nama = (nama or "").strip()
+    if not clean_nama:
+        raise ValueError("Nama tabel tidak boleh kosong")
+    for existing in MOCK_CUSTOM_TABLES:
+        if str(existing.get("nama") or "").strip().lower() == clean_nama.lower():
+            raise ValueError(f"Tabel dengan nama '{clean_nama}' sudah ada")
+
+    resolved_cols = _resolve_mock_columns_def(columns)
+    max_existing_id = max((int(t.get("id", 0)) for t in MOCK_CUSTOM_TABLES), default=0)
+    _CUSTOM_TABLE_COUNTER = max(_CUSTOM_TABLE_COUNTER, max_existing_id) + 1
+    new_id = _CUSTOM_TABLE_COUNTER
+
+    used_slugs = {str(t.get("slug") or "") for t in MOCK_CUSTOM_TABLES}
+    base_slug = slugify_custom_key(clean_nama, fallback="tabel")
+    slug = base_slug
+    suffix = 2
+    while slug in used_slugs:
+        slug = f"{base_slug}_{suffix}"
+        suffix += 1
+
+    now_iso = datetime.now(UTC).isoformat()
+    table_rec: dict[str, Any] = {
+        "id": new_id,
+        "slug": slug,
+        "nama": clean_nama,
+        "columns": resolved_cols,
+        "item_count": 0,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+    }
+    MOCK_CUSTOM_TABLES.append(table_rec)
+    return deepcopy(table_rec)
+
+
+def add_mock_custom_table_column(
+    table_id: int,
+    label: str,
+    col_type: str = "Teks",
+) -> dict[str, Any]:
+    """Tambah kolom baru ke tabel kustom mock tanpa mengubah data lama."""
+    tbl = _find_mock_custom_table(table_id)
+    if tbl is None:
+        raise ValueError("Tabel kustom tidak ditemukan")
+
+    existing_cols = list(tbl.get("columns") or [])
+    new_cols = _resolve_mock_columns_def(
+        [{"label": label, "type": col_type}],
+        existing_columns=existing_cols,
+    )
+    tbl["columns"] = [*existing_cols, *new_cols]
+    tbl["updated_at"] = datetime.now(UTC).isoformat()
+    out = deepcopy(tbl)
+    out["item_count"] = _count_mock_custom_table_items(int(tbl["id"]))
+    return out
+
+
+def update_mock_custom_table(
+    table_id: int,
+    nama: str | None = None,
+    columns: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Perbarui nama atau daftar kolom tabel kustom mock tanpa menghilangkan data."""
+    tbl = _find_mock_custom_table(table_id)
+    if tbl is None:
+        raise ValueError("Tabel kustom tidak ditemukan")
+
+    item_cnt = _count_mock_custom_table_items(int(tbl["id"]))
+
+    if nama is not None:
+        clean_nama = nama.strip()
+        if not clean_nama:
+            raise ValueError("Nama tabel tidak boleh kosong")
+        for existing in MOCK_CUSTOM_TABLES:
+            if (
+                int(existing.get("id", -1)) != int(tbl["id"])
+                and str(existing.get("nama") or "").strip().lower() == clean_nama.lower()
+            ):
+                raise ValueError(f"Tabel dengan nama '{clean_nama}' sudah ada")
+        tbl["nama"] = clean_nama
+        for asset in MOCK_ASSETS:
+            tid = asset.get("custom_table_id")
+            if tid is None:
+                tid = (asset.get("attributes") or {}).get("custom_table_id")
+            if tid is not None and int(tid) == int(tbl["id"]):
+                attrs = dict(asset.get("attributes") or {})
+                attrs["kategori_kustom"] = clean_nama
+                asset["attributes"] = attrs
+
+    if columns is not None:
+        old_keys = {str(c.get("key") or "") for c in (tbl.get("columns") or []) if c.get("key")}
+        new_defs = _resolve_mock_columns_def(columns)
+        new_keys = {c["key"] for c in new_defs}
+        if item_cnt > 0 and not old_keys.issubset(new_keys):
+            raise ValueError(
+                "Kolom lama tidak boleh dihapus pada tabel yang sudah berisi data. "
+                "Tambahkan kolom baru tanpa menghapus kolom lama."
+            )
+        tbl["columns"] = new_defs
+
+    tbl["updated_at"] = datetime.now(UTC).isoformat()
+    out = deepcopy(tbl)
+    out["item_count"] = item_cnt
+    return out
+
+
+def delete_mock_custom_table(table_id: int) -> dict[str, Any]:
+    """Hapus definisi tabel kustom mock hanya jika sudah kosong."""
+    for idx, tbl in enumerate(MOCK_CUSTOM_TABLES):
+        if int(tbl.get("id", -1)) == table_id:
+            item_cnt = _count_mock_custom_table_items(int(tbl["id"]))
+            if item_cnt > 0:
+                raise ValueError(
+                    f"Tabel '{tbl['nama']}' masih berisi {item_cnt} data dan tidak bisa dihapus. "
+                    "Hapus seluruh item di dalamnya terlebih dahulu."
+                )
+            removed = MOCK_CUSTOM_TABLES.pop(idx)
+            return {"status": "ok", "id": int(removed["id"]), "nama": str(removed["nama"])}
+    raise ValueError("Tabel kustom tidak ditemukan")
+
 
 _LEGACY_BLOK14_SET: set[str] = {
     "head office (blok 14)",
@@ -857,6 +1239,10 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     for k, v in attrs.items():
         if k == "konektivitas":
             row[k] = list(v) if isinstance(v, list) else []
+        elif k == "custom_values":
+            row[k] = deepcopy(v) if isinstance(v, dict) else {}
+        elif k == "custom_table_id":
+            row[k] = int(v) if v not in (None, "", "—") else None
         else:
             row[k] = v if (v is not None and str(v).strip() != "") else "—"
 
@@ -926,10 +1312,30 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     row["jenis_furnitur"] = attrs.get("jenis_furnitur") or kat or "—"
     row["jenis_perangkat"] = attrs.get("jenis_perangkat") or kat or "—"
     row["ip_ssid"] = attrs.get("ip_ssid") or "—"
-    row["kategori_kustom"] = attrs.get("kategori_kustom") or "Umum"
-    row["ringkasan_kolom_kustom"] = (
-        attrs.get("ringkasan_kolom_kustom") or "—"
+    raw_ct_id = row.get("custom_table_id")
+    if raw_ct_id is None:
+        raw_ct_id = attrs.get("custom_table_id")
+    ct_id_int = int(raw_ct_id) if raw_ct_id not in (None, "", "—") else None
+    raw_cv = row.get("custom_values")
+    if not isinstance(raw_cv, dict):
+        raw_cv = attrs.get("custom_values") if isinstance(attrs.get("custom_values"), dict) else {}
+    ct_obj = _find_mock_custom_table(ct_id_int)
+    ct_name = (
+        str(ct_obj["nama"])
+        if ct_obj is not None
+        else str(attrs.get("kategori_kustom") or "").strip()
     )
+    row["custom_table_id"] = ct_id_int
+    row["custom_table_name"] = ct_name
+    row["custom_values"] = deepcopy(raw_cv)
+    row["kategori_kustom"] = ct_name or "Umum"
+    if ct_obj is not None:
+        row["ringkasan_kolom_kustom"] = build_custom_summary(
+            list(ct_obj.get("columns") or []),
+            raw_cv,
+        )
+    else:
+        row["ringkasan_kolom_kustom"] = attrs.get("ringkasan_kolom_kustom") or "—"
     row["terkait_chips"] = list(row.get("terkait_chips") or [])
     row["tanggal_masuk_display"] = format_tanggal_id(
         str(row.get("tanggal_masuk_gudang", ""))
@@ -1600,32 +2006,47 @@ def compute_mock_category_kpi(
         }
 
     if clean_slug == "lainnya":
-        custom_cats: dict[str, str] = {}
+        ordered_tables = sorted(
+            MOCK_CUSTOM_TABLES,
+            key=lambda t: (str(t.get("created_at") or ""), int(t.get("id", 0))),
+            reverse=True,
+        )
+        table_by_id = {int(t["id"]): t for t in MOCK_CUSTOM_TABLES}
+        latest_cat = str(ordered_tables[0]["nama"]) if ordered_tables else "—"
+
         complete_count = 0
-        latest_cat = "—"
-        for idx, r in enumerate(base_items):
-            attrs = r.get("attributes") or {}
-            raw_ck = (
-                _clean_kpi_text(
-                    attrs.get("kategori_kustom") or r.get("kategori_kustom")
-                )
-                or "Umum"
-            )
-            ck_key = raw_ck.lower()
-            if ck_key not in custom_cats:
-                custom_cats[ck_key] = raw_ck
-            if idx == 0:
-                latest_cat = raw_ck
+        for r in base_items:
             has_note = bool(_clean_kpi_text(r.get("catatan")))
             has_loc = bool(_clean_kpi_text(r.get("lokasi")))
+            if not (has_note or has_loc):
+                cv = r.get("custom_values")
+                if isinstance(cv, dict):
+                    tid = r.get("custom_table_id")
+                    tbl = table_by_id.get(int(tid)) if tid is not None else None
+                    lbl_map = {
+                        str(c.get("key") or ""): str(c.get("label") or "").lower()
+                        for c in (tbl.get("columns") or [] if tbl else [])
+                    }
+                    for k, v in cv.items():
+                        if not _clean_kpi_text(v):
+                            continue
+                        k_low = str(k).strip().lower()
+                        lbl_low = lbl_map.get(k, k_low)
+                        if any(
+                            word in k_low or word in lbl_low
+                            for word in ("keterangan", "catatan", "lokasi")
+                        ):
+                            has_note = True
+                            break
             if has_note or has_loc:
                 complete_count += 1
+
         complete_pct = round((complete_count / total) * 100) if total > 0 else 0
         return {
             "slug": clean_slug,
             "hero_label": "TOTAL KATEGORI KUSTOM",
-            "hero_val": str(len(custom_cats)),
-            "hero_sub": "tabel / grup kustom berbeda",
+            "hero_val": str(len(MOCK_CUSTOM_TABLES)),
+            "hero_sub": "tabel kustom terdaftar",
             "hero_pct": complete_pct,
             "hero_pct_cap": "data lengkap",
             "hero_link": "Lihat semua Lainnya →",
@@ -1640,7 +2061,7 @@ def compute_mock_category_kpi(
             "c2_val_tone": "default",
             "c3_label": "KELENGKAPAN DATA",
             "c3_val": str(complete_count),
-            "c3_sub": f"{complete_pct}% memiliki lokasi atau catatan",
+            "c3_sub": f"{complete_pct}% memiliki lokasi atau keterangan",
             "c3_val_tone": "default",
         }
 
@@ -1938,15 +2359,55 @@ def export_mock_assets_csv(filters: dict[str, Any]) -> tuple[bytes, str]:
         page_size=max(len(MOCK_ASSETS) + 10, 10000),
     )
     rows = all_res.get("items", [])
-    cols = _get_mock_export_columns(slug, tab=tab)
+
+    active_ct: dict[str, Any] | None = None
+    if slug == "lainnya":
+        raw_ct_id = filters.get("custom_table_id")
+        if raw_ct_id not in (None, "", "Semua", "all"):
+            try:
+                active_ct = _find_mock_custom_table(int(str(raw_ct_id).strip()))
+            except ValueError:
+                active_ct = None
+        if active_ct is None and tab and tab not in ("Semua", "all"):
+            for ct in MOCK_CUSTOM_TABLES:
+                if str(ct["id"]) == tab or str(ct["nama"]).lower() == tab.lower():
+                    active_ct = ct
+                    break
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow([hdr for _, hdr in cols])
-    for it in rows:
-        writer.writerow([_sanitize_mock_csv_cell(it.get(attr_key, "")) for attr_key, _ in cols])
 
-    file_suffix = slug.replace("-", "_") if slug else "semua"
+    if active_ct is not None:
+        ct_cols = list(active_ct.get("columns") or [])
+        writer.writerow(
+            ["ID ASET", *[str(c.get("label") or c.get("key") or "").upper() for c in ct_cols]]
+        )
+        for it in rows:
+            cv = it.get("custom_values") if isinstance(it.get("custom_values"), dict) else {}
+            writer.writerow(
+                [
+                    _sanitize_mock_csv_cell(it.get("id_aset", "")),
+                    *[
+                        _sanitize_mock_csv_cell(
+                            format_custom_value_display(
+                                str(c.get("type") or "Teks"),
+                                cv.get(str(c.get("key") or ""), ""),
+                            )
+                        )
+                        for c in ct_cols
+                    ],
+                ]
+            )
+        file_suffix = str(active_ct.get("slug") or "lainnya")
+    else:
+        cols = _get_mock_export_columns(slug, tab=tab)
+        writer.writerow([hdr for _, hdr in cols])
+        for it in rows:
+            writer.writerow(
+                [_sanitize_mock_csv_cell(it.get(attr_key, "")) for attr_key, _ in cols]
+            )
+        file_suffix = slug.replace("-", "_") if slug else "semua"
+
     filename = f"Export_Aset_{file_suffix}_ITAM_Pro.csv"
     return buf.getvalue().encode("utf-8-sig"), filename
 
@@ -1984,12 +2445,35 @@ def query_mock_assets(
         t_field = cfg["tab_field"]
         for opt in cfg.get("tab_options", []):
             tab_counts[opt] = sum(1 for item in base_items if _tab_matches(item, t_field, opt))
+    elif slug == "lainnya":
+        for ct in MOCK_CUSTOM_TABLES:
+            ct_id = int(ct["id"])
+            ct_cnt = sum(1 for item in base_items if item.get("custom_table_id") == ct_id)
+            tab_counts[str(ct_id)] = ct_cnt
+            tab_counts[str(ct["nama"])] = ct_cnt
+
+    target_ct_id: int | None = None
+    if slug == "lainnya":
+        raw_ct_id = filters.get("custom_table_id")
+        if raw_ct_id not in (None, "", "Semua", "all"):
+            try:
+                target_ct_id = int(str(raw_ct_id).strip())
+            except ValueError:
+                target_ct_id = None
+        if target_ct_id is None and tab_value and tab_value not in ("Semua", "all"):
+            for ct in MOCK_CUSTOM_TABLES:
+                if str(ct["id"]) == tab_value or str(ct["nama"]).lower() == tab_value.lower():
+                    target_ct_id = int(ct["id"])
+                    break
 
     filtered: list[dict[str, Any]] = []
     for item in base_items:
         if cfg and cfg.get("tab_field") and tab_value and tab_value != "Semua":
             t_field = cfg["tab_field"]
             if not _tab_matches(item, t_field, tab_value):
+                continue
+        if slug == "lainnya" and target_ct_id is not None:
+            if item.get("custom_table_id") != target_ct_id:
                 continue
 
         if pengguna and pengguna not in str(item.get("digunakan_oleh", "")).lower():
@@ -2002,6 +2486,12 @@ def query_mock_assets(
             continue
 
         if search:
+            cv_vals = item.get("custom_values")
+            cv_str = (
+                " ".join(str(v) for v in cv_vals.values())
+                if isinstance(cv_vals, dict)
+                else ""
+            )
             haystack = " ".join(
                 [
                     str(item.get("id_aset", "")),
@@ -2010,6 +2500,9 @@ def query_mock_assets(
                     str(item.get("sn_pid", "")),
                     str(item.get("digunakan_oleh", "")),
                     str(item.get("lokasi", "")),
+                    str(item.get("catatan", "")),
+                    str(item.get("custom_table_name", "")),
+                    cv_str,
                     " ".join(str(v) for v in (item.get("attributes") or {}).values()),
                 ]
             ).lower()
@@ -2114,6 +2607,7 @@ def query_mock_assets(
         "tab_counts": tab_counts,
         "category_counts": cat_counts,
         "category_kpi": compute_mock_category_kpi(slug),
+        "custom_tables": list_mock_custom_tables() if slug == "lainnya" else [],
         "group_counts": cat_counts,
         "subcategory_counts": {
             "pc": cat_counts.get("komputer", 0) + cat_counts.get("laptop", 0),
@@ -2153,21 +2647,62 @@ def create_mock_assets(
         ukuran = format_ukuran_layar(attrs.get("ukuran_layar", ""))
         nama_aset = f"{merk} {tipe} {ukuran}".strip()
 
+    lokasi_val = str(payload.get("lokasi", "")).strip()
+    catatan_val = str(payload.get("catatan", "")).strip()
+    raw_ct_id = payload.get("custom_table_id")
+    if raw_ct_id is None:
+        raw_ct_id = attrs.get("custom_table_id")
+    ct_id_int = int(raw_ct_id) if raw_ct_id not in (None, "", "—") else None
+    coerced_cv: dict[str, Any] = {}
+
+    if kategori.strip().lower() == "lainnya" and ct_id_int is not None:
+        ct_obj = _find_mock_custom_table(ct_id_int)
+        if ct_obj is None:
+            raise ValueError("Tabel kustom tidak ditemukan")
+        raw_cv = payload.get("custom_values")
+        if raw_cv is None and isinstance(attrs.get("custom_values"), dict):
+            raw_cv = attrs.get("custom_values")
+        coerced_cv = validate_and_coerce_custom_values(
+            list(ct_obj.get("columns") or []),
+            raw_cv if isinstance(raw_cv, dict) else {},
+        )
+        sem = extract_semantic_custom_fields(list(ct_obj.get("columns") or []), coerced_cv)
+        nama_aset = (
+            sem["nama"]
+            if (sem["has_nama_col"] and sem["nama"])
+            else (nama_aset or sem["first_nonempty"] or str(ct_obj["nama"]))
+        )
+        lokasi_val = (
+            normalize_custom_location(sem["lokasi"])
+            if sem["has_lokasi_col"]
+            else normalize_custom_location(lokasi_val)
+        )
+        catatan_val = sem["keterangan"] if sem["has_keterangan_col"] else catatan_val
+        attrs["custom_table_id"] = ct_id_int
+        attrs["kategori_kustom"] = str(ct_obj["nama"])
+        attrs["custom_values"] = deepcopy(coerced_cv)
+        attrs["ringkasan_kolom_kustom"] = build_custom_summary(
+            list(ct_obj.get("columns") or []),
+            coerced_cv,
+        )
+
     for _ in range(max(1, count)):
         new_id = allocate_next_asset_id(kategori, jenis=jenis_hint)
         record: dict[str, Any] = {
             "id_aset": new_id,
             "nama_aset": nama_aset,
             "kategori": kategori,
+            "custom_table_id": ct_id_int,
+            "custom_values": deepcopy(coerced_cv),
             "sn_pid": str(payload.get("sn_pid", "")).strip(),
             "tanggal_masuk_gudang": str(payload.get("tanggal_masuk_gudang", "")).strip(),
             "tanggal_keluar_gudang": str(payload.get("tanggal_keluar_gudang", "")).strip(),
             "kepemilikan": str(payload.get("kepemilikan", "")).strip(),
-            "lokasi": str(payload.get("lokasi", "")).strip(),
+            "lokasi": lokasi_val,
             "kondisi": str(payload.get("kondisi", "")).strip(),
             "status": str(payload.get("status", "")).strip(),
             "digunakan_oleh": str(payload.get("digunakan_oleh", "")).strip(),
-            "catatan": str(payload.get("catatan", "")).strip(),
+            "catatan": catatan_val,
             "parent_asset_id": payload.get("parent_asset_id"),
             "attributes": deepcopy(attrs),
         }
@@ -2199,6 +2734,80 @@ def update_mock_asset(
                 if raw_nama is not None and str(raw_nama).strip() != ""
                 else str(item.get("nama_aset", "")).strip()
             )
+            lokasi_val = (
+                str(payload["lokasi"]).strip()
+                if "lokasi" in payload
+                else str(item.get("lokasi", ""))
+            )
+            catatan_val = (
+                str(payload["catatan"]).strip()
+                if "catatan" in payload
+                else str(item.get("catatan", ""))
+            )
+
+            existing_ct_id = item.get("custom_table_id")
+            if existing_ct_id is None:
+                existing_ct_id = (item.get("attributes") or {}).get("custom_table_id")
+            target_ct_raw = (
+                payload["custom_table_id"]
+                if "custom_table_id" in payload
+                else existing_ct_id
+            )
+            target_ct_id = (
+                int(target_ct_raw) if target_ct_raw not in (None, "", "—") else None
+            )
+
+            existing_cv = item.get("custom_values")
+            if not isinstance(existing_cv, dict):
+                existing_cv = (
+                    dict((item.get("attributes") or {}).get("custom_values") or {})
+                    if isinstance((item.get("attributes") or {}).get("custom_values"), dict)
+                    else {}
+                )
+            final_cv = deepcopy(existing_cv)
+
+            incoming_cv = payload.get("custom_values")
+            if incoming_cv is None and isinstance(payload.get("attributes"), dict):
+                if "custom_values" in payload["attributes"]:
+                    incoming_cv = payload["attributes"]["custom_values"]
+
+            if kategori.strip().lower() == "lainnya" and target_ct_id is not None and (
+                incoming_cv is not None or "custom_table_id" in payload
+            ):
+                ct_obj = _find_mock_custom_table(target_ct_id)
+                if ct_obj is None:
+                    raise ValueError("Tabel kustom tidak ditemukan")
+                merged_raw = dict(existing_cv)
+                if isinstance(incoming_cv, dict):
+                    merged_raw.update(incoming_cv)
+                final_cv = validate_and_coerce_custom_values(
+                    list(ct_obj.get("columns") or []),
+                    merged_raw,
+                )
+                sem = extract_semantic_custom_fields(
+                    list(ct_obj.get("columns") or []),
+                    final_cv,
+                )
+                nama_aset = (
+                    sem["nama"]
+                    if (sem["has_nama_col"] and sem["nama"])
+                    else (nama_aset or sem["first_nonempty"] or str(ct_obj["nama"]))
+                )
+                lokasi_val = (
+                    normalize_custom_location(sem["lokasi"])
+                    if sem["has_lokasi_col"]
+                    else normalize_custom_location(lokasi_val)
+                )
+                catatan_val = (
+                    sem["keterangan"] if sem["has_keterangan_col"] else catatan_val
+                )
+                attrs["custom_table_id"] = target_ct_id
+                attrs["kategori_kustom"] = str(ct_obj["nama"])
+                attrs["custom_values"] = deepcopy(final_cv)
+                attrs["ringkasan_kolom_kustom"] = build_custom_summary(
+                    list(ct_obj.get("columns") or []),
+                    final_cv,
+                )
 
             updated: dict[str, Any] = {
                 **item,
@@ -2224,11 +2833,7 @@ def update_mock_asset(
                     if "kepemilikan" in payload
                     else str(item.get("kepemilikan", ""))
                 ),
-                "lokasi": (
-                    str(payload["lokasi"]).strip()
-                    if "lokasi" in payload
-                    else str(item.get("lokasi", ""))
-                ),
+                "lokasi": lokasi_val,
                 "kondisi": (
                     str(payload["kondisi"]).strip()
                     if "kondisi" in payload
@@ -2244,13 +2849,25 @@ def update_mock_asset(
                     if "digunakan_oleh" in payload
                     else str(item.get("digunakan_oleh", ""))
                 ),
-                "catatan": (
-                    str(payload["catatan"]).strip()
-                    if "catatan" in payload
-                    else str(item.get("catatan", ""))
-                ),
+                "catatan": catatan_val,
                 "attributes": attrs,
             }
+            if (
+                "custom_table_id" in item
+                or "custom_table_id" in payload
+                or target_ct_id is not None
+            ):
+                updated["custom_table_id"] = target_ct_id
+            if (
+                "custom_values" in item
+                or "custom_values" in payload
+                or incoming_cv is not None
+                or (
+                    kategori.strip().lower() == "lainnya"
+                    and target_ct_id is not None
+                )
+            ):
+                updated["custom_values"] = deepcopy(final_cv)
             MOCK_ASSETS[idx] = updated
             return flatten_asset_row(updated)
     return None
@@ -2267,20 +2884,33 @@ def delete_mock_asset(asset_id: str) -> bool:
 
 __all__ = [
     "MOCK_ASSETS",
+    "MOCK_CUSTOM_TABLES",
     "SEED_IDS",
+    "add_mock_custom_table_column",
     "allocate_next_asset_id",
+    "build_custom_summary",
     "compute_mock_category_kpi",
     "create_mock_assets",
+    "create_mock_custom_table",
     "delete_mock_asset",
+    "delete_mock_custom_table",
     "export_mock_assets_csv",
+    "extract_semantic_custom_fields",
     "find_sn_duplicate",
     "flatten_asset_row",
+    "format_custom_value_display",
     "format_tanggal_id",
     "format_ukuran_layar",
     "get_mock_category_counts",
     "get_mock_computer_ids",
+    "list_mock_custom_tables",
+    "normalize_custom_column_type",
+    "normalize_custom_location",
     "normalize_mock_location",
     "peek_next_asset_id",
     "query_mock_assets",
+    "slugify_custom_key",
     "update_mock_asset",
+    "update_mock_custom_table",
+    "validate_and_coerce_custom_values",
 ]

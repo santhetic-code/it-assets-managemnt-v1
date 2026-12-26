@@ -1013,20 +1013,38 @@ def test_tahap4_kpi_and_csv_more_than_10_items_per_category(
     assert "JENIS PERANGKAT" in hdr_net and "RUANGAN / TITIK PENEMPATAN" in hdr_net
     assert len(rows_net) == 12
 
-    # 8. Lainnya (12 unit across 3 kategori kustom: Obeng, Tangga, Bor -> terbaru Bor)
+    # 8. Lainnya (12 unit across 3 tabel kustom: Obeng, Tangga, Bor -> terbaru Bor)
+    table_ids: dict[str, int] = {}
+    for tbl_name in ("Obeng", "Tangga", "Bor"):
+        r_tbl = client.post(
+            "/api/v1/assets/custom-tables",
+            headers=headers,
+            json={
+                "nama": tbl_name,
+                "columns": [
+                    {"label": "Nama", "type": "Teks"},
+                    {"label": "Harga", "type": "Rupiah"},
+                    {"label": "Lokasi", "type": "Teks"},
+                    {"label": "Keterangan", "type": "Teks"},
+                ],
+            },
+        )
+        assert r_tbl.status_code == 201
+        table_ids[tbl_name] = r_tbl.json()["id"]
+
     custom_cats = ["Obeng"] * 5 + ["Tangga"] * 4 + ["Bor"] * 3
     for idx, ck in enumerate(custom_cats, start=1):
         r = client.post(
             "/api/v1/assets",
             headers=headers,
             json={
-                "nama_aset": f"Barang Kustom {idx}",
                 "kategori": "Lainnya",
-                "lokasi": "Blok 12",
-                "catatan": f"Catatan {idx}" if idx <= 10 else "",
-                "attributes": {
-                    "kategori_kustom": ck,
-                    "ringkasan_kolom_kustom": f"Harga: Rp {idx * 10000}",
+                "custom_table_id": table_ids[ck],
+                "custom_values": {
+                    "nama": f"Barang Kustom {idx}",
+                    "harga": idx * 10000,
+                    "lokasi": "Blok 12",
+                    "keterangan": f"Catatan {idx}" if idx <= 10 else "",
                 },
             },
         )

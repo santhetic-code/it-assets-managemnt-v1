@@ -58,15 +58,20 @@ from itam_pro.services.mock.maintenance_mock import (
     query_maintenance_plans,
 )
 from itam_pro.services.mock.seed import (
+    add_mock_custom_table_column,
     create_mock_assets,
+    create_mock_custom_table,
     delete_mock_asset,
+    delete_mock_custom_table,
     export_mock_assets_csv,
     find_sn_duplicate,
     get_mock_category_counts,
     get_mock_computer_ids,
+    list_mock_custom_tables,
     peek_next_asset_id,
     query_mock_assets,
     update_mock_asset,
+    update_mock_custom_table,
 )
 from itam_pro.services.power_service import (
     query_server_power,
@@ -1588,6 +1593,105 @@ class APIClient:
 
     def get_computer_ids_sync(self) -> list[str]:
         return get_mock_computer_ids()
+
+    def get_custom_tables_sync(self) -> list[dict[str, Any]]:
+        """Ambil daftar definisi tabel kustom secara sinkron (mode mock)."""
+        return list_mock_custom_tables()
+
+    async def get_custom_tables(
+        self,
+        token: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Ambil daftar seluruh definisi tabel kustom pada menu Lainnya."""
+        if USE_MOCK:
+            return list_mock_custom_tables()
+        try:
+            res = await self.request(
+                method="GET",
+                endpoint="/api/v1/assets/custom-tables",
+                token=token,
+            )
+            if isinstance(res, dict) and isinstance(res.get("items"), list):
+                return list(res["items"])
+            return []
+        except ServiceUnavailableError:
+            return list_mock_custom_tables()
+
+    async def create_custom_table(
+        self,
+        payload: dict[str, Any],
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """Buat definisi tabel kustom baru pada menu Lainnya."""
+        if USE_MOCK:
+            return create_mock_custom_table(
+                nama=str(payload.get("nama") or ""),
+                columns=list(payload.get("columns") or []),
+            )
+        res = await self.request(
+            method="POST",
+            endpoint="/api/v1/assets/custom-tables",
+            token=token,
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def add_custom_table_column(
+        self,
+        table_id: int,
+        payload: dict[str, Any],
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """Tambahkan kolom baru pada tabel kustom tanpa menghilangkan data lama."""
+        if USE_MOCK:
+            return add_mock_custom_table_column(
+                table_id=table_id,
+                label=str(payload.get("label") or ""),
+                col_type=str(payload.get("type") or "Teks"),
+            )
+        res = await self.request(
+            method="POST",
+            endpoint=f"/api/v1/assets/custom-tables/{table_id}/columns",
+            token=token,
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def update_custom_table(
+        self,
+        table_id: int,
+        payload: dict[str, Any],
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """Perbarui nama atau daftar kolom tabel kustom."""
+        if USE_MOCK:
+            return update_mock_custom_table(
+                table_id=table_id,
+                nama=payload.get("nama"),
+                columns=payload.get("columns"),
+            )
+        res = await self.request(
+            method="PATCH",
+            endpoint=f"/api/v1/assets/custom-tables/{table_id}",
+            token=token,
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_custom_table(
+        self,
+        table_id: int,
+        token: str | None = None,
+    ) -> dict[str, Any]:
+        """Hapus tabel kustom kosong (ditolak bila masih berisi data)."""
+        if USE_MOCK:
+            return delete_mock_custom_table(table_id=table_id)
+        res = await self.request(
+            method="DELETE",
+            endpoint=f"/api/v1/assets/custom-tables/{table_id}",
+            token=token,
+        )
+        return res if isinstance(res, dict) else {}
 
     async def get_computer_ids(self, token: str | None = None) -> list[str]:
         """Ambil daftar ID Aset Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, dan UPS."""
