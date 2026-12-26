@@ -28,6 +28,21 @@ class Category(TimestampMixin, SQLModel, table=True):
     )
 
 
+class CustomAssetTable(TimestampMixin, SQLModel, table=True):
+    """Definisi tabel kustom buatan pengguna untuk menu Aset Lainnya."""
+
+    __tablename__: Any = "custom_asset_tables"  # type: ignore[assignment]
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(index=True, unique=True, max_length=120, nullable=False)
+    nama: str = Field(index=True, max_length=120, nullable=False)
+    columns: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(JSON, nullable=False, server_default="[]"),
+    )
+    created_by: str = Field(default="system", max_length=80, nullable=False)
+
+
 class AssetLink(SQLModel, table=True):
     """Tabel relasi antar aset (Seksi 4.4: menyuplai_daya, terpasang, backup_dari)."""
 
@@ -128,6 +143,7 @@ class Asset(TimestampMixin, SQLModel, table=True):
     )
     nama: str = Field(default="", max_length=150, nullable=False)
     category_id: int | None = Field(default=None, index=True, nullable=True)
+    custom_table_id: int | None = Field(default=None, index=True, nullable=True)
     peran: str | None = Field(default=None, index=True, max_length=40, nullable=True)
     pengguna_id: int | None = Field(default=None, index=True, nullable=True)
     pemakai_text: str = Field(default="", max_length=100, nullable=False)

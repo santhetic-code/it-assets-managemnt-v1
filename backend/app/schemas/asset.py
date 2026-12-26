@@ -1,5 +1,6 @@
 """Skema Pydantic untuk request, validasi, dan response modul Aset."""
 
+import re
 from datetime import date
 from typing import Any
 
@@ -17,12 +18,314 @@ from app.core.master_data import (
     normalize_location_display,
     resolve_tracking_mode,
 )
-from app.models.asset import Asset
+from app.models.asset import Asset, CustomAssetTable
 
 FORBIDDEN_FIELDS = {
     "casing",
     "cassing",
 }
+
+CUSTOM_COLUMN_TYPES: tuple[str, ...] = ("Teks", "Angka", "Tanggal", "Rupiah")
+_CUSTOM_COLUMN_TYPE_MAP: dict[str, str] = {t.lower(): t for t in CUSTOM_COLUMN_TYPES}
+
+
+def slugify_custom_key(label: str, fallback: str = "kolom") -> str:
+    """Konversi label kolom/tabel menjadi key snake_case yang konsisten."""
+    cleaned = re.sub(r"[^a-z0-9]+", "_", (label or "").strip().lower()).strip("_")
+    return cleaned or fallback
+
+
+def normalize_custom_column_type(raw_type: str) -> str:
+    """Validasi tipe kolom tabel kustom (Teks, Angka, Tanggal, Rupiah)."""
+    cleaned = (raw_type or "").strip().lower()
+    if cleaned not in _CUSTOM_COLUMN_TYPE_MAP:
+        valid_types = ", ".join(CUSTOM_COLUMN_TYPES)
+        raise ValueError(
+            f"Tipe kolom '{raw_type}' tidak valid. Pilih salah satu: {valid_types}"
+        )
+    return _CUSTOM_COLUMN_TYPE_MAP[cleaned]
+
+
+def normalize_custom_location(val: str | None) -> str:
+    """Normalisasi lokasi bebas untuk item tabel kustom Lainnya tanpa mengisi default diam-diam."""
+    cleaned = (val or "").strip()
+    if not cleaned or cleaned in ("-", "—"):
+        return ""
+    low = cleaned.lower()
+    if low in PRESERVED_LEGACY_LOCATIONS:
+        return PRESERVED_LEGACY_LOCATIONS[low]
+    for loc in LOCATIONS:
+        if loc.lower() == low:
+            return loc
+    if low in LOCATION_ALIASES:
+        return LOCATION_ALIASES[low]
+    return cleaned
+
+
+def validate_and_coerce_custom_values(
+    columns: list[dict[str, Any]],
+    raw_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Validasi dan konversi nilai tiap kolom kustom sesuai tipenya."""
+    incoming = dict(raw_values or {})
+    col_by_key: dict[str, dict[str, Any]] = {}
+    col_by_label_low: dict[str, dict[str, Any]] = {}
+    for col_def in columns:
+        key = str(col_def.get("key") or "").strip()
+        label = str(col_def.get("label") or key).strip()
+        if not key:
+            continue
+        col_by_key[key] = col_def
+        col_by_label_low[label.lower()] = col_def
+
+    normalized: dict[str, Any] = {}
+    matched_raw_keys: set[str] = set()
+
+    for key, col_def in col_by_key.items():
+        label = str(col_def.get("label") or key).strip()
+        col_type = normalize_custom_column_type(str(col_def.get("type") or "Teks"))
+        raw_val: Any = None
+        if key in incoming:
+            raw_val = incoming[key]
+            matched_raw_keys.add(key)
+        else:
+            for rk, rv in incoming.items():
+                if rk.strip().lower() == label.lower():
+                    raw_val = rv
+                    matched_raw_keys.add(rk)
+                    break
+
+        if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+            normalized[key] = ""
+            continue
+
+        if col_type == "Teks":
+            normalized[key] = str(raw_val).strip()
+        elif col_type == "Angka":
+            if isinstance(raw_val, bool):
+                raise ValueError(f"Kolom '{label}' harus berupa angka")
+            if isinstance(raw_val, (int, float)):
+                normalized[key] = int(raw_val) if float(raw_val).is_integer() else float(raw_val)
+            else:
+                txt = str(raw_val).strip().replace(",", ".")
+                try:
+                    num = float(txt)
+                except ValueError as exc:
+                    raise ValueError(f"Kolom '{label}' harus berupa angka") from exc
+                normalized[key] = int(num) if num.is_integer() else num
+        elif col_type == "Rupiah":
+            if isinstance(raw_val, bool):
+                raise ValueError(f"Kolom '{label}' harus berupa nominal Rupiah")
+            if isinstance(raw_val, (int, float)):
+                if raw_val < 0:
+                    raise ValueError(f"Kolom '{label}' tidak boleh negatif")
+                normalized[key] = round(raw_val)
+            else:
+                txt = re.sub(r"(?i)rp\.?", "", str(raw_val)).strip()
+                txt = txt.replace(" ", "").replace(".", "")
+                if "," in txt:
+                    txt = txt.split(",", 1)[0]
+                if not txt or not re.fullmatch(r"\d+", txt):
+                    raise ValueError(f"Kolom '{label}' harus berupa nominal Rupiah valid")
+                normalized[key] = int(txt)
+        elif col_type == "Tanggal":
+            if isinstance(raw_val, date):
+                normalized[key] = raw_val.isoformat()
+            else:
+                txt = str(raw_val).strip()
+                try:
+                    parsed_dt = date.fromisoformat(txt[:10])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Kolom '{label}' harus berupa tanggal valid (YYYY-MM-DD)"
+                    ) from exc
+                normalized[key] = parsed_dt.isoformat()
+
+    # Pertahankan nilai kolom lama yang belum ada di definisi baru agar data tidak hilang
+    for rk, rv in incoming.items():
+        if rk not in matched_raw_keys and rk not in normalized:
+            normalized[rk] = rv
+
+    return normalized
+
+
+def format_custom_value_display(col_type: str, val: Any) -> str:
+    """Format nilai kolom kustom untuk tampilan ringkasan dan ekspor CSV."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return ""
+    clean_type = (col_type or "Teks").strip().lower()
+    if clean_type == "rupiah":
+        try:
+            amount = round(float(val))
+            return "Rp " + f"{amount:,}".replace(",", ".")
+        except (TypeError, ValueError):
+            return str(val).strip()
+    if clean_type == "tanggal":
+        return format_date_id(str(val))
+    return str(val).strip()
+
+
+def build_custom_summary(columns: list[dict[str, Any]], custom_values: dict[str, Any]) -> str:
+    """Susun teks ringkasan kolom kustom untuk tampilan di daftar induk Semua Aset."""
+    parts: list[str] = []
+    for col_def in columns:
+        key = str(col_def.get("key") or "")
+        label = str(col_def.get("label") or key)
+        col_type = str(col_def.get("type") or "Teks")
+        disp = format_custom_value_display(col_type, custom_values.get(key))
+        if disp:
+            parts.append(f"{label}: {disp}")
+    return " | ".join(parts) if parts else "—"
+
+
+def extract_semantic_custom_fields(
+    columns: list[dict[str, Any]],
+    custom_values: dict[str, Any],
+) -> dict[str, Any]:
+    """Ekstrak nilai kolom semantik (Nama, Lokasi, Keterangan) bila kolom tersebut ada di tabel."""
+    nama_key: str | None = None
+    lokasi_key: str | None = None
+    ket_key: str | None = None
+    first_nonempty = ""
+
+    for col_def in columns:
+        key = str(col_def.get("key") or "").strip()
+        lbl_low = str(col_def.get("label") or key).strip().lower()
+        key_low = key.lower()
+        val_str = str(custom_values.get(key, "") or "").strip()
+        if not first_nonempty and val_str:
+            first_nonempty = val_str
+        if nama_key is None and (
+            lbl_low in ("nama", "nama barang", "nama aset", "nama item")
+            or key_low in ("nama", "nama_barang", "nama_aset", "nama_item")
+        ):
+            nama_key = key
+        if lokasi_key is None and ("lokasi" in lbl_low or "lokasi" in key_low):
+            lokasi_key = key
+        if ket_key is None and (
+            "keterangan" in lbl_low
+            or "catatan" in lbl_low
+            or "keterangan" in key_low
+            or "catatan" in key_low
+        ):
+            ket_key = key
+
+    return {
+        "has_nama_col": nama_key is not None,
+        "nama": str(custom_values.get(nama_key, "") or "").strip() if nama_key else "",
+        "first_nonempty": first_nonempty,
+        "has_lokasi_col": lokasi_key is not None,
+        "lokasi": str(custom_values.get(lokasi_key, "") or "").strip() if lokasi_key else "",
+        "has_keterangan_col": ket_key is not None,
+        "keterangan": str(custom_values.get(ket_key, "") or "").strip() if ket_key else "",
+    }
+
+
+class CustomColumnDef(BaseModel):
+    """Definisi satu kolom pada tabel kustom Lainnya."""
+
+    key: str | None = Field(default=None, max_length=80)
+    label: str = Field(min_length=1, max_length=80)
+    type: str = Field(default="Teks", max_length=20)
+
+    @field_validator("label")
+    @classmethod
+    def _clean_label(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Nama kolom tidak boleh kosong")
+        return cleaned
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, v: str) -> str:
+        return normalize_custom_column_type(v)
+
+
+class CustomTableCreate(BaseModel):
+    """Payload pembuatan tabel kustom baru di menu Lainnya."""
+
+    nama: str = Field(min_length=1, max_length=120)
+    columns: list[CustomColumnDef] = Field(min_length=1)
+
+    @field_validator("nama")
+    @classmethod
+    def _clean_nama(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Nama tabel tidak boleh kosong")
+        return cleaned
+
+
+class CustomTableColumnAdd(BaseModel):
+    """Payload penambahan kolom baru pada tabel kustom yang sudah ada."""
+
+    label: str = Field(min_length=1, max_length=80)
+    type: str = Field(default="Teks", max_length=20)
+
+    @field_validator("label")
+    @classmethod
+    def _clean_label(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Nama kolom tidak boleh kosong")
+        return cleaned
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, v: str) -> str:
+        return normalize_custom_column_type(v)
+
+
+class CustomTableUpdate(BaseModel):
+    """Payload pembaruan nama atau daftar kolom tabel kustom."""
+
+    nama: str | None = Field(default=None, min_length=1, max_length=120)
+    columns: list[CustomColumnDef] | None = Field(default=None, min_length=1)
+
+    @field_validator("nama")
+    @classmethod
+    def _clean_nama(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Nama tabel tidak boleh kosong")
+        return cleaned
+
+
+class CustomTablePublic(BaseModel):
+    """Representasi JSON definisi tabel kustom Lainnya."""
+
+    id: int
+    slug: str
+    nama: str
+    columns: list[dict[str, Any]] = Field(default_factory=list)
+    item_count: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_model(
+        cls,
+        table: CustomAssetTable,
+        item_count: int = 0,
+    ) -> "CustomTablePublic":
+        return cls(
+            id=table.id or 0,
+            slug=table.slug,
+            nama=table.nama,
+            columns=list(table.columns or []),
+            item_count=item_count,
+            created_at=table.created_at.isoformat() if table.created_at else "",
+            updated_at=table.updated_at.isoformat() if table.updated_at else "",
+        )
+
+
+class CustomTableListResponse(BaseModel):
+    """Respons daftar tabel kustom pada menu Lainnya."""
+
+    items: list[CustomTablePublic] = Field(default_factory=list)
 
 
 def _clean_serial_number(val: str | None) -> str | None:
@@ -204,8 +507,10 @@ class AssetCreate(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id_aset: str | None = Field(default=None, max_length=30)
-    nama_aset: str = Field(min_length=1, max_length=150)
+    nama_aset: str = Field(default="", max_length=150)
     kategori: str = Field(min_length=1, max_length=50)
+    custom_table_id: int | None = Field(default=None)
+    custom_values: dict[str, Any] | None = Field(default=None)
     peran: str | None = Field(default=None, max_length=40)
     parent_asset_id: str | None = Field(default=None, max_length=30)
     tanggal_perolehan: date | None = Field(default=None)
@@ -220,7 +525,7 @@ class AssetCreate(BaseModel):
     serial_number: str | None = Field(default=None, max_length=100)
     sn_pid: str | None = Field(default=None, max_length=100)
     kepemilikan: str = Field(default="XML", max_length=50)
-    lokasi: str = Field(min_length=1, max_length=100)
+    lokasi: str = Field(default="", max_length=100)
     detail_lokasi: str = Field(default="", max_length=150)
     ruangan: str | None = Field(default=None, max_length=150)
     penanggung_jawab: str = Field(default="", max_length=100)
@@ -274,10 +579,7 @@ class AssetCreate(BaseModel):
     @field_validator("nama_aset")
     @classmethod
     def _check_nama(cls, v: str) -> str:
-        cleaned = v.strip()
-        if not cleaned:
-            raise ValueError("Nama aset tidak boleh kosong")
-        return cleaned
+        return v.strip()
 
     @field_validator("kategori")
     @classmethod
@@ -286,7 +588,10 @@ class AssetCreate(BaseModel):
 
     @field_validator("lokasi")
     @classmethod
-    def _check_lokasi(cls, v: str) -> str:
+    def _check_lokasi(cls, v: str, info: ValidationInfo) -> str:
+        kat = str(info.data.get("kategori") or "").strip().lower()
+        if kat == "lainnya":
+            return normalize_custom_location(v)
         return _validate_location(v)
 
     @field_validator("status")
@@ -301,6 +606,32 @@ class AssetCreate(BaseModel):
 
     @model_validator(mode="after")
     def _sync_aliases_and_strip_forbidden(self) -> "AssetCreate":
+        attrs = self.attributes or {}
+        if self.custom_table_id is None and attrs.get("custom_table_id") not in (None, ""):
+            try:
+                self.custom_table_id = int(attrs["custom_table_id"])
+            except (TypeError, ValueError):
+                self.custom_table_id = None
+        if self.custom_values is None and isinstance(attrs.get("custom_values"), dict):
+            self.custom_values = dict(attrs["custom_values"])
+
+        if self.kategori.strip().lower() != "lainnya":
+            if not self.nama_aset.strip():
+                raise ValueError("Nama aset tidak boleh kosong")
+            self.lokasi = _validate_location(self.lokasi)
+        else:
+            self.lokasi = normalize_custom_location(self.lokasi)
+            if not self.nama_aset.strip() and self.custom_table_id is None:
+                cv = self.custom_values or {}
+                first_val = next(
+                    (str(v).strip() for v in cv.values() if str(v or "").strip()),
+                    "",
+                )
+                if first_val:
+                    self.nama_aset = first_val
+                else:
+                    raise ValueError("Nama aset tidak boleh kosong")
+
         if self.serial_number is None and self.sn_pid:
             self.serial_number = _clean_serial_number(self.sn_pid)
         if not self.detail_lokasi and self.ruangan:
@@ -376,6 +707,8 @@ class AssetUpdate(BaseModel):
 
     nama_aset: str | None = Field(default=None, max_length=150)
     kategori: str | None = Field(default=None, max_length=50)
+    custom_table_id: int | None = Field(default=None)
+    custom_values: dict[str, Any] | None = Field(default=None)
     peran: str | None = Field(default=None, max_length=40)
     parent_asset_id: str | None = Field(default=None, max_length=30)
     tanggal_perolehan: date | None = Field(default=None)
@@ -450,8 +783,13 @@ class AssetUpdate(BaseModel):
 
     @field_validator("lokasi")
     @classmethod
-    def _check_lokasi(cls, v: str | None) -> str | None:
-        return _validate_location(v) if v is not None else None
+    def _check_lokasi(cls, v: str | None, info: ValidationInfo) -> str | None:
+        if v is None:
+            return None
+        kat = str(info.data.get("kategori") or "").strip().lower()
+        if kat == "lainnya":
+            return normalize_custom_location(v)
+        return v.strip()
 
     @field_validator("status")
     @classmethod
@@ -477,6 +815,9 @@ class AssetPublic(BaseModel):
     nama: str = ""
     kategori: str
     category_id: int | None = None
+    custom_table_id: int | None = None
+    custom_table_name: str = ""
+    custom_values: dict[str, Any] = Field(default_factory=dict)
     category_group: str = "Perangkat IT"
     peran: str = ""
     parent_asset_id: str | None = None
@@ -676,6 +1017,16 @@ class AssetPublic(BaseModel):
         else:
             pajak_disp = "—"
 
+        custom_vals_raw = extra.get("custom_values")
+        custom_vals = dict(custom_vals_raw) if isinstance(custom_vals_raw, dict) else {}
+        custom_tbl_name = str(extra.get("kategori_kustom") or "").strip()
+        is_lainnya = (asset.kategori or "").strip().lower() in ("lainnya", "aset lain")
+        loc_display = (
+            normalize_custom_location(asset.lokasi)
+            if is_lainnya
+            else normalize_location_display(asset.lokasi)
+        )
+
         return cls(
             id=asset.id or 0,
             id_aset=asset.id_aset,
@@ -684,6 +1035,9 @@ class AssetPublic(BaseModel):
             nama=asset.nama or asset.nama_aset,
             kategori=asset.kategori,
             category_id=asset.category_id,
+            custom_table_id=asset.custom_table_id,
+            custom_table_name=custom_tbl_name,
+            custom_values=custom_vals,
             category_group=_resolve_category_group(asset.kategori),
             peran=jenis_val,
             parent_asset_id=asset.parent_asset_id,
@@ -694,7 +1048,7 @@ class AssetPublic(BaseModel):
             serial_number=sn_val,
             sn_pid=sn_val if sn_val != "-" else "—",
             kepemilikan=kepemilikan_val,
-            lokasi=normalize_location_display(asset.lokasi),
+            lokasi=loc_display,
             detail_lokasi=asset.detail_lokasi,
             ruangan=str(extra.get("ruangan") or asset.detail_lokasi or "—"),
             penanggung_jawab=pemakai_val,
@@ -814,7 +1168,7 @@ class AssetPublic(BaseModel):
                 extra.get("jenis_perangkat") or asset.kategori or "—"
             ),
             ip_ssid=str(extra.get("ip_ssid") or asset.ip_address or "—"),
-            kategori_kustom=str(extra.get("kategori_kustom") or "Umum"),
+            kategori_kustom=custom_tbl_name or "Umum",
             ringkasan_kolom_kustom=str(
                 extra.get("ringkasan_kolom_kustom") or "—"
             ),
@@ -834,3 +1188,4 @@ class AssetPageResponse(BaseModel):
     subcategory_counts: dict[str, int] = Field(default_factory=dict)
     summary: dict[str, int]
     category_kpi: dict[str, Any] = Field(default_factory=dict)
+    custom_tables: list[CustomTablePublic] = Field(default_factory=list)

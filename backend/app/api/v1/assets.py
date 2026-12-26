@@ -20,7 +20,7 @@ from app.core.master_data import (
     normalize_location_display,
 )
 from app.deps import AdminUserDep, CurrentUserDep, EditorUserDep, PageParamsDep, SessionDep
-from app.models.asset import Asset, AssetLink, AssetMovement, Category
+from app.models.asset import Asset, AssetLink, AssetMovement, Category, CustomAssetTable
 from app.models.base import utcnow
 from app.models.credential import Credential
 from app.models.finance import Purchase
@@ -32,9 +32,22 @@ from app.schemas.asset import (
     AssetPageResponse,
     AssetPublic,
     AssetUpdate,
+    CustomColumnDef,
+    CustomTableColumnAdd,
+    CustomTableCreate,
+    CustomTableListResponse,
+    CustomTablePublic,
+    CustomTableUpdate,
     _clean_serial_number,
     _parse_nonneg_int,
     _resolve_category_group,
+    _validate_location,
+    build_custom_summary,
+    extract_semantic_custom_fields,
+    format_custom_value_display,
+    normalize_custom_location,
+    slugify_custom_key,
+    validate_and_coerce_custom_values,
 )
 from app.schemas.audit import record_audit_log
 
@@ -993,30 +1006,50 @@ def _compute_category_kpi(
         }
 
     if clean_slug == "lainnya":
-        custom_cats: dict[str, str] = {}
+        all_tables = list(
+            session.exec(
+                select(CustomAssetTable).order_by(
+                    col(CustomAssetTable.created_at).desc(),
+                    col(CustomAssetTable.id).desc(),
+                )
+            ).all()
+        )
+        table_by_id = {t.id: t for t in all_tables if t.id is not None}
+        latest_cat = all_tables[0].nama if all_tables else "—"
+
         complete_count = 0
-        latest_cat = "—"
-        latest_sort_key: tuple[float, int] | None = None
         for a in cat_assets:
-            ex = _extra(a)
-            raw_ck = _clean_text(ex.get("kategori_kustom")) or "Umum"
-            ck_key = raw_ck.lower()
-            if ck_key not in custom_cats:
-                custom_cats[ck_key] = raw_ck
-            ts_val = a.created_at.timestamp() if a.created_at else 0.0
-            sort_k = (ts_val, a.id or 0)
-            if latest_sort_key is None or sort_k > latest_sort_key:
-                latest_sort_key = sort_k
-                latest_cat = raw_ck
             has_note = bool(_clean_text(a.catatan))
             has_loc = bool(_clean_text(a.lokasi))
+            if not (has_note or has_loc):
+                ex = _extra(a)
+                cv = ex.get("custom_values")
+                if isinstance(cv, dict):
+                    tbl = table_by_id.get(a.custom_table_id or -1)
+                    cols = tbl.columns if tbl else []
+                    lbl_map = {
+                        str(c.get("key") or ""): str(c.get("label") or "").lower()
+                        for c in cols
+                    }
+                    for k, v in cv.items():
+                        if not _clean_text(v):
+                            continue
+                        k_low = str(k).strip().lower()
+                        lbl_low = lbl_map.get(k, k_low)
+                        if any(
+                            word in k_low or word in lbl_low
+                            for word in ("keterangan", "catatan", "lokasi")
+                        ):
+                            has_note = True
+                            break
             if has_note or has_loc:
                 complete_count += 1
+
         complete_pct = round((complete_count / total) * 100) if total > 0 else 0
         return {
             "hero_label": "TOTAL KATEGORI KUSTOM",
-            "hero_val": str(len(custom_cats)),
-            "hero_sub": "tabel / grup kustom berbeda",
+            "hero_val": str(len(all_tables)),
+            "hero_sub": "tabel kustom terdaftar",
             "hero_pct": complete_pct,
             "hero_pct_cap": "data lengkap",
             "hero_link": "Lihat semua Lainnya →",
@@ -1031,7 +1064,7 @@ def _compute_category_kpi(
             "c2_val_tone": "default",
             "c3_label": "KELENGKAPAN DATA",
             "c3_val": str(complete_count),
-            "c3_sub": f"{complete_pct}% memiliki lokasi atau catatan",
+            "c3_sub": f"{complete_pct}% memiliki lokasi atau keterangan",
             "c3_val_tone": "default",
         }
 
@@ -1321,6 +1354,133 @@ def _sanitize_csv_cell(val: Any) -> str:
     return text
 
 
+def _list_custom_tables_public(session: Session) -> list[CustomTablePublic]:
+    """Ambil daftar definisi tabel kustom beserta jumlah item aktif tiap tabel."""
+    tables = list(
+        session.exec(
+            select(CustomAssetTable).order_by(
+                col(CustomAssetTable.created_at).asc(),
+                col(CustomAssetTable.id).asc(),
+            )
+        ).all()
+    )
+    if not tables:
+        return []
+
+    counts_rows = session.exec(
+        select(Asset.custom_table_id, func.count(col(Asset.id)))
+        .where(
+            col(Asset.deleted_at).is_(None),
+            col(Asset.custom_table_id).is_not(None),
+        )
+        .group_by(col(Asset.custom_table_id))
+    ).all()
+    count_map: dict[int, int] = {
+        tid: cnt for tid, cnt in counts_rows if tid is not None
+    }
+    return [
+        CustomTablePublic.from_model(t, item_count=count_map.get(t.id or 0, 0))
+        for t in tables
+    ]
+
+
+def _resolve_custom_table_columns_def(
+    raw_columns: list[CustomColumnDef],
+    existing_columns: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Bangun daftar kolom unik (key, label, type) tanpa duplikat."""
+    seen_labels: set[str] = set()
+    used_keys: set[str] = set()
+    result: list[dict[str, str]] = []
+
+    for col_old in existing_columns or []:
+        k_old = str(col_old.get("key") or "").strip()
+        l_old = str(col_old.get("label") or "").strip()
+        if k_old:
+            used_keys.add(k_old)
+        if l_old:
+            seen_labels.add(l_old.lower())
+
+    for c in raw_columns:
+        lbl_low = c.label.lower()
+        if lbl_low in seen_labels:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Kolom '{c.label}' sudah ada pada tabel ini",
+            )
+        seen_labels.add(lbl_low)
+        base_key = slugify_custom_key(c.key or c.label, fallback="kolom")
+        key = base_key
+        suffix = 2
+        while key in used_keys:
+            key = f"{base_key}_{suffix}"
+            suffix += 1
+        used_keys.add(key)
+        result.append({"key": key, "label": c.label, "type": c.type})
+
+    return result
+
+
+def _prepare_custom_asset_fields(
+    session: Session,
+    *,
+    custom_table_id: int | None,
+    raw_custom_values: dict[str, Any] | None,
+    existing_custom_values: dict[str, Any] | None = None,
+    fallback_nama: str = "",
+    fallback_lokasi: str = "",
+    fallback_catatan: str = "",
+) -> tuple[CustomAssetTable | None, dict[str, Any], str, str, str, str]:
+    """Validasi dan sinkronkan nilai kolom kustom ke field standar Asset."""
+    if custom_table_id is None:
+        return (
+            None,
+            dict(existing_custom_values or {}),
+            fallback_nama,
+            fallback_lokasi,
+            fallback_catatan,
+            "—",
+        )
+
+    table = session.get(CustomAssetTable, custom_table_id)
+    if table is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Tabel kustom tidak ditemukan",
+        )
+
+    merged_raw = dict(existing_custom_values or {})
+    if raw_custom_values is not None:
+        merged_raw.update(raw_custom_values)
+
+    try:
+        coerced = validate_and_coerce_custom_values(list(table.columns or []), merged_raw)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    sem = extract_semantic_custom_fields(list(table.columns or []), coerced)
+    final_nama = (
+        sem["nama"]
+        if (sem["has_nama_col"] and sem["nama"])
+        else (fallback_nama.strip() or sem["first_nonempty"] or table.nama)
+    )
+    final_lokasi = (
+        normalize_custom_location(sem["lokasi"])
+        if sem["has_lokasi_col"]
+        else normalize_custom_location(fallback_lokasi)
+    )
+    final_catatan = (
+        sem["keterangan"]
+        if sem["has_keterangan_col"]
+        else fallback_catatan.strip()
+    )
+    summary = build_custom_summary(list(table.columns or []), coerced)
+    return table, coerced, final_nama, final_lokasi, final_catatan, summary
+
+
 def _query_filtered_public_assets(
     session: Session,
     *,
@@ -1330,6 +1490,7 @@ def _query_filtered_public_assets(
     category: str | None = None,
     group: str | None = None,
     tab: str | None = None,
+    custom_table_id: int | None = None,
     kategori: str | None = None,
     lokasi: str | None = None,
     pengguna: str | None = None,
@@ -1370,7 +1531,7 @@ def _query_filtered_public_assets(
             stmt = stmt.where(col(Asset.kategori).in_(sub_names))
 
     keyword = (search or q or "").strip()
-    if keyword:
+    if keyword and slug_clean != "lainnya":
         pattern = f"%{keyword}%"
         stmt = stmt.where(
             or_(
@@ -1416,6 +1577,25 @@ def _query_filtered_public_assets(
     all_matching_rows = list(session.exec(stmt.order_by(col(Asset.id_aset).asc())).all())
     rel_map = _build_relations_map(session, all_matching_rows)
     public_items = [AssetPublic.from_asset(r, rel_map.get(r.id_aset)) for r in all_matching_rows]
+
+    if keyword and slug_clean == "lainnya":
+        kw_low = keyword.lower()
+        filtered_lainnya: list[AssetPublic] = []
+        for it in public_items:
+            cv_text = " ".join(str(v) for v in (it.custom_values or {}).values())
+            haystack = " ".join(
+                [
+                    it.id_aset,
+                    it.nama_aset,
+                    it.lokasi,
+                    it.catatan,
+                    it.custom_table_name,
+                    cv_text,
+                ]
+            ).lower()
+            if kw_low in haystack:
+                filtered_lainnya.append(it)
+        public_items = filtered_lainnya
 
     if status_filter and status_filter.strip().lower() not in ("semua", "all", ""):
         st_clean = status_filter.strip().lower()
@@ -1478,6 +1658,31 @@ def _query_filtered_public_assets(
         elif tab == "Tidak Digunakan":
             public_items = [
                 it for it in public_items if it.status != "Digunakan"
+            ]
+    elif slug_clean == "lainnya":
+        all_custom_tables = list(
+            session.exec(
+                select(CustomAssetTable).order_by(
+                    col(CustomAssetTable.created_at).asc(),
+                    col(CustomAssetTable.id).asc(),
+                )
+            ).all()
+        )
+        for ct in all_custom_tables:
+            ct_count = sum(1 for it in public_items if it.custom_table_id == ct.id)
+            tab_counts[str(ct.id)] = ct_count
+            tab_counts[ct.nama] = ct_count
+
+        target_table_id = custom_table_id
+        if target_table_id is None and tab and tab.strip() not in ("", "Semua", "all"):
+            tab_clean = tab.strip()
+            for ct in all_custom_tables:
+                if str(ct.id) == tab_clean or ct.nama.lower() == tab_clean.lower():
+                    target_table_id = ct.id
+                    break
+        if target_table_id is not None:
+            public_items = [
+                it for it in public_items if it.custom_table_id == target_table_id
             ]
 
     if kepemilikan and kepemilikan.strip().lower() not in ("semua", "all", ""):
@@ -1555,6 +1760,254 @@ def list_computer_options(
     return {"items": [r for r in rows if r]}
 
 
+@router.get("/custom-tables", response_model=CustomTableListResponse)
+def list_custom_tables(
+    session: SessionDep,
+    _: CurrentUserDep,
+) -> CustomTableListResponse:
+    """Mengambil semua definisi tabel kustom pada menu Lainnya beserta jumlah barisnya."""
+    return CustomTableListResponse(items=_list_custom_tables_public(session))
+
+
+@router.post(
+    "/custom-tables",
+    response_model=CustomTablePublic,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_custom_table(
+    payload: CustomTableCreate,
+    session: SessionDep,
+    current_user: EditorUserDep,
+) -> CustomTablePublic:
+    """Membuat tabel kustom baru pada menu Lainnya."""
+    existing_same = session.exec(
+        select(CustomAssetTable).where(
+            func.lower(CustomAssetTable.nama) == payload.nama.lower()
+        )
+    ).first()
+    if existing_same is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Tabel dengan nama '{payload.nama}' sudah ada",
+        )
+
+    columns_list = _resolve_custom_table_columns_def(payload.columns)
+
+    base_slug = slugify_custom_key(payload.nama, fallback="tabel")
+    slug = base_slug
+    suffix = 2
+    while (
+        session.exec(
+            select(CustomAssetTable.id).where(CustomAssetTable.slug == slug)
+        ).first()
+        is not None
+    ):
+        slug = f"{base_slug}_{suffix}"
+        suffix += 1
+
+    table = CustomAssetTable(
+        slug=slug,
+        nama=payload.nama,
+        columns=columns_list,
+        created_by=current_user.username,
+    )
+    session.add(table)
+    session.flush()
+    record_audit_log(
+        session,
+        username=current_user.username,
+        nama_pengguna=getattr(current_user, "full_name", current_user.username),
+        role=current_user.role,
+        aksi="Buat Tabel Kustom",
+        modul="Inventory",
+        target_id=f"TBL-{table.id}",
+        detail=f"Membuat tabel kustom '{table.nama}' ({len(columns_list)} kolom)",
+        level_risiko="Rendah",
+    )
+    session.commit()
+    session.refresh(table)
+    return CustomTablePublic.from_model(table, item_count=0)
+
+
+@router.post(
+    "/custom-tables/{table_id}/columns",
+    response_model=CustomTablePublic,
+)
+def add_custom_table_column(
+    table_id: int,
+    payload: CustomTableColumnAdd,
+    session: SessionDep,
+    current_user: EditorUserDep,
+) -> CustomTablePublic:
+    """Menambahkan kolom baru ke tabel kustom tanpa menghilangkan data lama."""
+    table = session.get(CustomAssetTable, table_id)
+    if table is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Tabel kustom tidak ditemukan",
+        )
+
+    existing_cols = list(table.columns or [])
+    new_cols = _resolve_custom_table_columns_def(
+        [CustomColumnDef(label=payload.label, type=payload.type)],
+        existing_columns=existing_cols,
+    )
+    table.columns = [*existing_cols, *new_cols]
+    table.updated_at = utcnow()
+    session.add(table)
+    record_audit_log(
+        session,
+        username=current_user.username,
+        nama_pengguna=getattr(current_user, "full_name", current_user.username),
+        role=current_user.role,
+        aksi="Tambah Kolom Tabel Kustom",
+        modul="Inventory",
+        target_id=f"TBL-{table.id}",
+        detail=f"Menambah kolom '{payload.label}' ({payload.type}) pada tabel '{table.nama}'",
+        level_risiko="Rendah",
+    )
+    session.commit()
+    session.refresh(table)
+    item_cnt = session.exec(
+        select(func.count(col(Asset.id))).where(
+            col(Asset.custom_table_id) == table.id,
+            col(Asset.deleted_at).is_(None),
+        )
+    ).one()
+    return CustomTablePublic.from_model(table, item_count=item_cnt)
+
+
+@router.patch("/custom-tables/{table_id}", response_model=CustomTablePublic)
+def update_custom_table(
+    table_id: int,
+    payload: CustomTableUpdate,
+    session: SessionDep,
+    current_user: EditorUserDep,
+) -> CustomTablePublic:
+    """Memperbarui nama atau menambah kolom tabel kustom tanpa menghilangkan data."""
+    table = session.get(CustomAssetTable, table_id)
+    if table is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Tabel kustom tidak ditemukan",
+        )
+
+    item_cnt = session.exec(
+        select(func.count(col(Asset.id))).where(
+            col(Asset.custom_table_id) == table.id,
+            col(Asset.deleted_at).is_(None),
+        )
+    ).one()
+
+    if payload.nama is not None and payload.nama != table.nama:
+        conflict = session.exec(
+            select(CustomAssetTable).where(
+                func.lower(CustomAssetTable.nama) == payload.nama.lower(),
+                CustomAssetTable.id != table.id,
+            )
+        ).first()
+        if conflict is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Tabel dengan nama '{payload.nama}' sudah ada",
+            )
+        table.nama = payload.nama
+        linked_assets = list(
+            session.exec(
+                select(Asset).where(
+                    col(Asset.custom_table_id) == table.id,
+                    col(Asset.deleted_at).is_(None),
+                )
+            ).all()
+        )
+        for linked in linked_assets:
+            ex = dict(linked.extra_specs or {})
+            sp = dict(linked.specs or {})
+            ex["kategori_kustom"] = payload.nama
+            sp["kategori_kustom"] = payload.nama
+            linked.extra_specs = ex
+            linked.specs = sp
+            session.add(linked)
+
+    if payload.columns is not None:
+        old_cols = list(table.columns or [])
+        old_keys = {str(c.get("key") or "") for c in old_cols if c.get("key")}
+        new_defs = _resolve_custom_table_columns_def(payload.columns)
+        new_keys = {c["key"] for c in new_defs}
+        if item_cnt > 0 and not old_keys.issubset(new_keys):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Kolom lama tidak boleh dihapus pada tabel yang sudah berisi data. "
+                    "Tambahkan kolom baru tanpa menghapus kolom lama."
+                ),
+            )
+        table.columns = new_defs
+
+    table.updated_at = utcnow()
+    session.add(table)
+    record_audit_log(
+        session,
+        username=current_user.username,
+        nama_pengguna=getattr(current_user, "full_name", current_user.username),
+        role=current_user.role,
+        aksi="Ubah Tabel Kustom",
+        modul="Inventory",
+        target_id=f"TBL-{table.id}",
+        detail=f"Memperbarui tabel kustom '{table.nama}'",
+        level_risiko="Rendah",
+    )
+    session.commit()
+    session.refresh(table)
+    return CustomTablePublic.from_model(table, item_count=item_cnt)
+
+
+@router.delete("/custom-tables/{table_id}")
+def delete_custom_table(
+    table_id: int,
+    session: SessionDep,
+    current_user: EditorUserDep,
+) -> dict[str, Any]:
+    """Menghapus tabel kustom hanya jika tidak lagi memiliki data aktif."""
+    table = session.get(CustomAssetTable, table_id)
+    if table is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Tabel kustom tidak ditemukan",
+        )
+
+    item_cnt = session.exec(
+        select(func.count(col(Asset.id))).where(
+            col(Asset.custom_table_id) == table.id,
+            col(Asset.deleted_at).is_(None),
+        )
+    ).one()
+    if item_cnt > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Tabel '{table.nama}' masih berisi {item_cnt} data dan tidak bisa dihapus. "
+                "Hapus seluruh item di dalamnya terlebih dahulu."
+            ),
+        )
+
+    deleted_name = table.nama
+    session.delete(table)
+    record_audit_log(
+        session,
+        username=current_user.username,
+        nama_pengguna=getattr(current_user, "full_name", current_user.username),
+        role=current_user.role,
+        aksi="Hapus Tabel Kustom",
+        modul="Inventory",
+        target_id=f"TBL-{table_id}",
+        detail=f"Menghapus tabel kustom kosong '{deleted_name}'",
+        level_risiko="Sedang",
+    )
+    session.commit()
+    return {"status": "ok", "id": table_id, "nama": deleted_name}
+
+
 @router.get("", response_model=AssetPageResponse)
 def list_assets(
     session: SessionDep,
@@ -1566,6 +2019,7 @@ def list_assets(
     category: str | None = Query(default=None),
     group: str | None = Query(default=None),
     tab: str | None = Query(default=None),
+    custom_table_id: int | None = Query(default=None),
     kategori: str | None = Query(default=None),
     lokasi: str | None = Query(default=None),
     pengguna: str | None = Query(default=None),
@@ -1592,6 +2046,7 @@ def list_assets(
         category=category,
         group=group,
         tab=tab,
+        custom_table_id=custom_table_id,
         kategori=kategori,
         lokasi=lokasi,
         pengguna=pengguna,
@@ -1612,6 +2067,7 @@ def list_assets(
     total = len(public_items)
     paged_items = public_items[page_params.offset : page_params.offset + page_params.page_size]
     category_kpi = _compute_category_kpi(session, slug_clean)
+    custom_tables = _list_custom_tables_public(session) if slug_clean == "lainnya" else []
 
     return AssetPageResponse(
         items=paged_items,
@@ -1622,6 +2078,7 @@ def list_assets(
         summary=summary,
         category_counts=category_counts,
         category_kpi=category_kpi,
+        custom_tables=custom_tables,
         group_counts={
             "all": summary["total"],
             "komputer": category_counts.get("komputer", 0),
@@ -1740,6 +2197,7 @@ def export_assets_csv(
     category: str | None = Query(default=None),
     group: str | None = Query(default=None),
     tab: str | None = Query(default=None),
+    custom_table_id: int | None = Query(default=None),
     kategori: str | None = Query(default=None),
     lokasi: str | None = Query(default=None),
     pengguna: str | None = Query(default=None),
@@ -1766,6 +2224,7 @@ def export_assets_csv(
         category=category,
         group=group,
         tab=tab,
+        custom_table_id=custom_table_id,
         kategori=kategori,
         lokasi=lokasi,
         pengguna=pengguna,
@@ -1783,18 +2242,52 @@ def export_assets_csv(
         attr_resolusi_layar=attr_resolusi_layar,
         attr_konektivitas=attr_konektivitas,
     )
-    export_cols = _get_export_columns(slug_clean, tab=tab)
+
+    active_custom_table: CustomAssetTable | None = None
+    if slug_clean == "lainnya":
+        if custom_table_id is not None:
+            active_custom_table = session.get(CustomAssetTable, custom_table_id)
+        elif tab and tab.strip() not in ("", "Semua", "all"):
+            tab_clean = tab.strip()
+            all_cts = list(session.exec(select(CustomAssetTable)).all())
+            for ct in all_cts:
+                if str(ct.id) == tab_clean or ct.nama.lower() == tab_clean.lower():
+                    active_custom_table = ct
+                    break
 
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow([hdr for _, hdr in export_cols])
-    for item in public_items:
-        item_dict = item.model_dump()
-        writer.writerow(
-            [_sanitize_csv_cell(item_dict.get(attr_key, "")) for attr_key, _ in export_cols]
-        )
 
-    file_suffix = slug_clean.replace("-", "_") if slug_clean else "semua"
+    if active_custom_table is not None:
+        ct_cols = list(active_custom_table.columns or [])
+        ct_headers = [str(c.get("label") or c.get("key") or "").upper() for c in ct_cols]
+        writer.writerow(["ID ASET", *ct_headers])
+        for item in public_items:
+            cv = item.custom_values or {}
+            row_cells = [
+                _sanitize_csv_cell(item.id_aset),
+                *[
+                    _sanitize_csv_cell(
+                        format_custom_value_display(
+                            str(c.get("type") or "Teks"),
+                            cv.get(str(c.get("key") or ""), ""),
+                        )
+                    )
+                    for c in ct_cols
+                ],
+            ]
+            writer.writerow(row_cells)
+        file_suffix = active_custom_table.slug
+    else:
+        export_cols = _get_export_columns(slug_clean, tab=tab)
+        writer.writerow([hdr for _, hdr in export_cols])
+        for item in public_items:
+            item_dict = item.model_dump()
+            writer.writerow(
+                [_sanitize_csv_cell(item_dict.get(attr_key, "")) for attr_key, _ in export_cols]
+            )
+        file_suffix = slug_clean.replace("-", "_") if slug_clean else "semua"
+
     filename = f"Export_Aset_{file_suffix}_ITAM_Pro.csv"
     return Response(
         content=buf.getvalue().encode("utf-8-sig"),
@@ -2843,19 +3336,42 @@ def create_assets_bulk(
             extra_raw["tanggal_keluar_gudang"] = parsed.tanggal_keluar_gudang
         if parsed.kapasitas_watt > 0:
             extra_raw["kapasitas_watt"] = parsed.kapasitas_watt
+
+        final_nama = parsed.nama_aset
+        final_lokasi = parsed.lokasi
+        final_catatan = parsed.catatan.strip()
+        final_custom_table_id = parsed.custom_table_id
+        if parsed.kategori.strip().lower() == "lainnya" and final_custom_table_id is not None:
+            ct_obj, coerced_vals, final_nama, final_lokasi, final_catatan, ct_summary = (
+                _prepare_custom_asset_fields(
+                    session,
+                    custom_table_id=final_custom_table_id,
+                    raw_custom_values=parsed.custom_values,
+                    fallback_nama=final_nama,
+                    fallback_lokasi=final_lokasi,
+                    fallback_catatan=final_catatan,
+                )
+            )
+            if ct_obj is not None:
+                extra_raw["custom_table_id"] = ct_obj.id
+                extra_raw["kategori_kustom"] = ct_obj.nama
+                extra_raw["custom_values"] = coerced_vals
+                extra_raw["ringkasan_kolom_kustom"] = ct_summary
+
         clean_extra = {k: v for k, v in extra_raw.items() if k.lower() not in FORBIDDEN_FIELDS}
 
         asset = Asset(
             id_aset=final_id_aset,
             asset_tag=final_id_aset,
-            nama_aset=parsed.nama_aset,
-            nama=parsed.nama_aset,
+            nama_aset=final_nama,
+            nama=final_nama,
             kategori=parsed.kategori,
+            custom_table_id=final_custom_table_id,
             peran=parsed.peran,
             merek=parsed.merek.strip(),
             model=parsed.model.strip(),
             serial_number=parsed.serial_number,
-            lokasi=parsed.lokasi,
+            lokasi=final_lokasi,
             detail_lokasi=parsed.detail_lokasi.strip(),
             penanggung_jawab=parsed.penanggung_jawab.strip(),
             pemakai_text=parsed.penanggung_jawab.strip(),
@@ -2882,7 +3398,7 @@ def create_assets_bulk(
             ip_address=parsed.ip_address.strip(),
             mac_address=parsed.mac_address.strip(),
             koneksi=parsed.koneksi.strip(),
-            catatan=parsed.catatan.strip(),
+            catatan=final_catatan,
             extra_specs=clean_extra,
             specs=dict(clean_extra),
         )
@@ -2926,19 +3442,42 @@ def create_asset(
         extra_raw["tanggal_keluar_gudang"] = payload.tanggal_keluar_gudang
     if payload.kapasitas_watt > 0:
         extra_raw["kapasitas_watt"] = payload.kapasitas_watt
+
+    final_nama = payload.nama_aset
+    final_lokasi = payload.lokasi
+    final_catatan = payload.catatan.strip()
+    final_custom_table_id = payload.custom_table_id
+    if payload.kategori.strip().lower() == "lainnya" and final_custom_table_id is not None:
+        ct_obj, coerced_vals, final_nama, final_lokasi, final_catatan, ct_summary = (
+            _prepare_custom_asset_fields(
+                session,
+                custom_table_id=final_custom_table_id,
+                raw_custom_values=payload.custom_values,
+                fallback_nama=final_nama,
+                fallback_lokasi=final_lokasi,
+                fallback_catatan=final_catatan,
+            )
+        )
+        if ct_obj is not None:
+            extra_raw["custom_table_id"] = ct_obj.id
+            extra_raw["kategori_kustom"] = ct_obj.nama
+            extra_raw["custom_values"] = coerced_vals
+            extra_raw["ringkasan_kolom_kustom"] = ct_summary
+
     clean_extra = {k: v for k, v in extra_raw.items() if k.lower() not in FORBIDDEN_FIELDS}
 
     asset = Asset(
         id_aset=final_id_aset,
         asset_tag=final_id_aset,
-        nama_aset=payload.nama_aset,
-        nama=payload.nama_aset,
+        nama_aset=final_nama,
+        nama=final_nama,
         kategori=payload.kategori,
+        custom_table_id=final_custom_table_id,
         peran=payload.peran,
         merek=payload.merek.strip(),
         model=payload.model.strip(),
         serial_number=payload.serial_number,
-        lokasi=payload.lokasi,
+        lokasi=final_lokasi,
         detail_lokasi=payload.detail_lokasi.strip(),
         penanggung_jawab=payload.penanggung_jawab.strip(),
         pemakai_text=payload.penanggung_jawab.strip(),
@@ -2965,7 +3504,7 @@ def create_asset(
         ip_address=payload.ip_address.strip(),
         mac_address=payload.mac_address.strip(),
         koneksi=payload.koneksi.strip(),
-        catatan=payload.catatan.strip(),
+        catatan=final_catatan,
         extra_specs=clean_extra,
         specs=dict(clean_extra),
     )
@@ -3174,6 +3713,71 @@ def _apply_asset_update(
         update_data["nama"] = nama_val
 
     target_kat = str(update_data.get("kategori") or asset.kategori).strip().lower()
+
+    if "lokasi" in update_data and update_data["lokasi"] is not None:
+        if target_kat == "lainnya":
+            update_data["lokasi"] = normalize_custom_location(str(update_data["lokasi"]))
+        else:
+            try:
+                update_data["lokasi"] = _validate_location(str(update_data["lokasi"]))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(exc),
+                ) from exc
+
+    incoming_custom_values = update_data.pop("custom_values", None)
+    if (
+        incoming_custom_values is None
+        and isinstance(extra_specs.get("custom_values"), dict)
+        and payload.attributes is not None
+        and "custom_values" in payload.attributes
+    ):
+        incoming_custom_values = dict(payload.attributes["custom_values"])
+
+    target_custom_table_id = (
+        update_data["custom_table_id"]
+        if "custom_table_id" in update_data
+        else asset.custom_table_id
+    )
+    if target_kat == "lainnya" and target_custom_table_id is not None and (
+        incoming_custom_values is not None or "custom_table_id" in update_data
+    ):
+        existing_cv = (
+            dict((asset.extra_specs or {}).get("custom_values") or {})
+            if isinstance((asset.extra_specs or {}).get("custom_values"), dict)
+            else {}
+        )
+        ct_obj, coerced_vals, synced_nama, synced_lokasi, synced_catatan, ct_summary = (
+            _prepare_custom_asset_fields(
+                session,
+                custom_table_id=target_custom_table_id,
+                raw_custom_values=incoming_custom_values,
+                existing_custom_values=existing_cv,
+                fallback_nama=str(update_data.get("nama_aset") or asset.nama_aset),
+                fallback_lokasi=str(
+                    update_data["lokasi"] if "lokasi" in update_data else asset.lokasi
+                ),
+                fallback_catatan=str(
+                    update_data["catatan"] if "catatan" in update_data else asset.catatan
+                ),
+            )
+        )
+        if ct_obj is not None:
+            update_data["custom_table_id"] = ct_obj.id
+            update_data["nama_aset"] = synced_nama
+            update_data["nama"] = synced_nama
+            update_data["lokasi"] = synced_lokasi
+            update_data["catatan"] = synced_catatan
+            extra_specs["custom_table_id"] = ct_obj.id
+            extra_specs["kategori_kustom"] = ct_obj.nama
+            extra_specs["custom_values"] = coerced_vals
+            extra_specs["ringkasan_kolom_kustom"] = ct_summary
+            specs["custom_table_id"] = ct_obj.id
+            specs["kategori_kustom"] = ct_obj.nama
+            specs["custom_values"] = coerced_vals
+            specs["ringkasan_kolom_kustom"] = ct_summary
+
     if "status" in update_data and update_data["status"] is not None:
         update_data["status"] = normalize_asset_status(
             str(update_data["status"]),
