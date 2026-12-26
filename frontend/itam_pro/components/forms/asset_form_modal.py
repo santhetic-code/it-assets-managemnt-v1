@@ -650,6 +650,7 @@ def _ssd_ram_form_section(is_ram: bool = False) -> rx.Component:
 def _ups_form_section() -> rx.Component:
     attrs: Any = AssetState.form_attributes
     is_unused = AssetState.form_is_sub_tidak_digunakan
+    selected_pcs: Any = AssetState.form_ups_selected_pcs
     return rx.vstack(
         _grid_2(
             rx.vstack(
@@ -712,10 +713,10 @@ def _ups_form_section() -> rx.Component:
                     placeholder="Pilih ID Komputer untuk ditambahkan...",
                 ),
                 rx.cond(
-                    AssetState.form_ups_selected_pcs.length() > 0,
+                    selected_pcs.length() > 0,
                     rx.hstack(
                         rx.foreach(
-                            AssetState.form_ups_selected_pcs,
+                            selected_pcs,
                             lambda pc_id: rx.hstack(
                                 rx.text(
                                     pc_id,
@@ -1114,99 +1115,151 @@ def _jaringan_form_section() -> rx.Component:
     )
 
 
-def _lainnya_custom_form_section() -> rx.Component:
-    """Menu 13 Lainnya: Form pembuatan tabel & kolom kustom secara manual."""
+def _lainnya_custom_column_input(col: Any) -> rx.Component:
+    """Render satu input kolom kustom mengikuti tipe kolom (Teks, Angka, Tanggal, Rupiah)."""
+    col_key = col["key"]
+    col_val = col["value"]
     return rx.vstack(
-        _grid_2(
-            rx.vstack(
-                _field_label("Nama Tabel / Kategori Kustom", required=True),
-                _text_input(
-                    value=AssetState.form_custom_table_name,
-                    on_change=AssetState.set_form_custom_table_name,
-                    placeholder="Contoh: Obeng, Tangga, Alat Kebersihan",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            rx.vstack(
-                _field_label("Nama Barang / Item", required=True),
-                _text_input(
-                    value=AssetState.form_nama_aset,
-                    on_change=AssetState.set_form_nama_aset,
-                    placeholder="Contoh: Obeng Set Tekiro 12 Pcs",
-                ),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-        ),
         rx.hstack(
             rx.text(
-                "KOLOM TABEL KUSTOM (HARGA, JUMLAH, SPESIFIKASI, DLL.)",
-                font_size=FontSize.GROUP_LABEL,
-                font_weight=FontWeight.BOLD,
-                color=Color.ACCENT,
-                letter_spacing="0.05em",
+                col["label"],
+                font_size=FontSize.SM,
+                font_weight=FontWeight.SEMIBOLD,
+                color=Color.TEXT,
             ),
-            rx.spacer(),
-            rx.el.button(
-                "+ Tambah Kolom Kustom",
-                type="button",
-                on_click=AssetState.add_custom_field_row,
+            rx.box(
+                rx.text(
+                    col["type"],
+                    font_size="10px",
+                    font_weight=FontWeight.BOLD,
+                    color=Color.ACCENT,
+                ),
+                padding="1px 7px",
+                border_radius=Radius.FULL,
+                background_color=Color.INFO_BG,
+            ),
+            spacing="2",
+            align="center",
+        ),
+        rx.match(
+            col["type"],
+            (
+                "Tanggal",
+                _text_input(
+                    value=col_val,
+                    on_change=lambda v: AssetState.set_form_custom_value(col_key, v),
+                    input_type="date",
+                ),
+            ),
+            (
+                "Angka",
+                _text_input(
+                    value=col_val,
+                    on_change=lambda v: AssetState.set_form_custom_value(col_key, v),
+                    input_type="number",
+                ),
+            ),
+            (
+                "Rupiah",
+                _text_input(
+                    value=col_val,
+                    on_change=lambda v: AssetState.set_form_custom_value(col_key, v),
+                    input_type="text",
+                ),
+            ),
+            _text_input(
+                value=col_val,
+                on_change=lambda v: AssetState.set_form_custom_value(col_key, v),
+                input_type="text",
+            ),
+        ),
+        spacing="1",
+        align="start",
+        width="100%",
+    )
+
+
+def _lainnya_custom_form_section() -> rx.Component:
+    """Menu 13 Lainnya: Form dinamis mengikuti daftar kolom tabel kustom yang dipilih."""
+    return rx.cond(
+        AssetState.has_custom_tables,
+        rx.vstack(
+            rx.vstack(
+                _field_label("Tabel Kustom", required=True),
+                _select_input(
+                    options=AssetState.form_custom_table_name_options,
+                    value=AssetState.form_selected_custom_table_name,
+                    on_change=AssetState.select_form_custom_table_by_name,
+                    placeholder="Pilih tabel kustom...",
+                ),
+                spacing="1",
+                align="start",
+                width="100%",
+            ),
+            rx.box(
+                rx.foreach(
+                    AssetState.form_custom_column_inputs,
+                    _lainnya_custom_column_input,
+                ),
                 style=rx.Style(
                     {
-                        "padding": "5px 12px",
+                        "width": "100%",
+                        "display": "grid",
+                        "grid_template_columns": "1fr 1fr",
+                        "gap": Space.S4,
+                    }
+                ),
+            ),
+            spacing="3",
+            width="100%",
+        ),
+        rx.vstack(
+            rx.text(
+                "Belum ada tabel kustom pada menu Lainnya.",
+                font_size=FontSize.SM,
+                font_weight=FontWeight.BOLD,
+                color=Color.TEXT,
+            ),
+            rx.text(
+                "Buat tabel kustom terlebih dahulu (nama tabel & kolomnya) "
+                "sebelum menambah barang.",
+                font_size=FontSize.XS,
+                color=Color.MUTED,
+            ),
+            rx.el.button(
+                "+ Buat Tabel Kustom",
+                type="button",
+                on_click=[
+                    AssetState.close_form_modal,
+                    AssetState.open_create_custom_table_modal,
+                ],
+                style=rx.Style(
+                    {
+                        "height": Size.FILTER_CONTROL_H,
+                        "padding": "0 16px",
                         "background_color": Color.INFO_BG,
                         "color": Color.ACCENT,
                         "border": f"1px solid {Color.ACCENT}",
                         "border_radius": Radius.CONTROL,
-                        "font_size": FontSize.XS,
+                        "font_family": FONT_FAMILY,
+                        "font_size": FontSize.SM,
                         "font_weight": FontWeight.BOLD,
                         "cursor": "pointer",
                     }
                 ),
             ),
+            spacing="2",
+            align="start",
             width="100%",
-            align="center",
-        ),
-        rx.foreach(
-            AssetState.form_custom_fields,
-            lambda row, idx: rx.hstack(
-                _text_input(
-                    value=row["label"],
-                    on_change=lambda v: AssetState.set_custom_field_label(idx, v),
-                    placeholder="Nama Kolom (mis. Harga / Jumlah)",
-                ),
-                _text_input(
-                    value=row["value"],
-                    on_change=lambda v: AssetState.set_custom_field_value(idx, v),
-                    placeholder="Isi Data (mis. Rp 75.000 / 3 Unit)",
-                ),
-                rx.el.button(
-                    rx.icon(tag="trash-2", size=14, color=Color.DANGER_FG),
-                    type="button",
-                    on_click=AssetState.remove_custom_field_row(idx),
-                    style=rx.Style(
-                        {
-                            "height": Size.FILTER_CONTROL_H,
-                            "padding": "0 10px",
-                            "background_color": Color.DANGER_BG,
-                            "border": "none",
-                            "border_radius": Radius.CONTROL,
-                            "cursor": "pointer",
-                        }
-                    ),
-                ),
-                spacing="2",
-                width="100%",
-                align="center",
+            padding="16px",
+            style=rx.Style(
+                {
+                    "background_color": Color.TABLE_HEADER_BG,
+                    "border": f"1px dashed {Color.BORDER}",
+                    "border_radius": Radius.CARD,
+                }
             ),
         ),
-        _lokasi_field(),
-        _keterangan_field(),
-        spacing="3",
-        width="100%",
     )
 
 

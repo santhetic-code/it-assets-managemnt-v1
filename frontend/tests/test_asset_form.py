@@ -791,3 +791,189 @@ def test_tahap4_mock_kpi_and_csv_more_than_10_items_per_category() -> None:
         MOCK_CUSTOM_TABLES[:] = original_tables
         _PREFIX_COUNTERS.clear()
         _PREFIX_COUNTERS.update(original_counters)
+
+
+def test_tahap5_mock_custom_tables_lifecycle_and_state() -> None:
+    """Tahap 5 (Mock): Buat tabel Alat Kerja, isi 3 barang, tambah kolom, blok hapus, KPI."""
+    import csv
+    import io
+
+    from itam_pro.services.mock.seed import _PREFIX_COUNTERS, export_mock_assets_csv
+
+    original_snapshot = deepcopy(MOCK_ASSETS)
+    original_tables = deepcopy(MOCK_CUSTOM_TABLES)
+    original_counters = deepcopy(_PREFIX_COUNTERS)
+
+    try:
+        MOCK_ASSETS.clear()
+        MOCK_CUSTOM_TABLES.clear()
+
+        state = AssetState()
+        state.current_slug = "lainnya"
+        asyncio.run(state.fetch_assets())
+        has_tables = state.has_custom_tables
+        assert has_tables is False
+
+        # 1. Buat tabel "Alat Kerja" (Nama: Teks, Harga: Rupiah, Lokasi: Teks, Keterangan: Teks)
+        state.open_create_custom_table_modal()
+        state.set_custom_table_name_input("Alat Kerja")
+        state.custom_table_cols_draft = [
+            {"label": "Nama", "type": "Teks"},
+            {"label": "Harga", "type": "Rupiah"},
+            {"label": "Lokasi", "type": "Teks"},
+            {"label": "Keterangan", "type": "Teks"},
+        ]
+        asyncio.run(state.submit_create_custom_table())
+        assert state.custom_table_error == ""
+        assert state.custom_table_modal_open is False
+        has_tables = state.has_custom_tables
+        assert has_tables is True
+        assert [t["label"] for t in state.custom_table_tabs] == ["Alat Kerja"]
+        assert [c["label"] for c in state.active_custom_table_columns] == [
+            "Nama",
+            "Harga",
+            "Lokasi",
+            "Keterangan",
+        ]
+
+        # 2. Isi 3 barang melalui form dinamis yang mengikuti kolom tabel
+        sample_items = [
+            {
+                "nama": "Obeng Set Tekiro",
+                "harga": "Rp 75.000",
+                "lokasi": "Blok 14",
+                "keterangan": "Laci IT",
+            },
+            {
+                "nama": "Tang Krimping RJ45",
+                "harga": "125000",
+                "lokasi": "Blok 12",
+                "keterangan": "",
+            },
+            {
+                "nama": "LAN Tester",
+                "harga": "60000",
+                "lokasi": "",
+                "keterangan": "",
+            },
+        ]
+        for row_vals in sample_items:
+            state.open_add_modal()
+            assert [c["key"] for c in state.form_custom_column_inputs] == [
+                "nama",
+                "harga",
+                "lokasi",
+                "keterangan",
+            ]
+            for k, v in row_vals.items():
+                state.set_form_custom_value(k, v)
+            asyncio.run(state.save_asset_form())
+            assert state.form_error == ""
+            assert state.form_modal_open is False
+
+        assert state.total == 3
+        assert state.active_custom_table_item_count == 3
+        assert len(state.active_custom_table_rows) == 3
+        assert any(
+            r["cells"] == ["Obeng Set Tekiro", "Rp 75.000", "Blok 14", "Laci IT"]
+            for r in state.active_custom_table_rows
+        )
+
+        # 3. Tambah kolom "Tanggal Beli" (Tanggal): data lama utuh, kolom baru kosong ("—")
+        state.open_add_column_modal()
+        state.set_add_column_label_input("Tanggal Beli")
+        state.set_add_column_type_input("Tanggal")
+        asyncio.run(state.submit_add_column())
+        assert state.add_column_error == ""
+        assert state.add_column_modal_open is False
+        assert [c["label"] for c in state.active_custom_table_columns] == [
+            "Nama",
+            "Harga",
+            "Lokasi",
+            "Keterangan",
+            "Tanggal Beli",
+        ]
+        assert any(
+            r["cells"] == ["Obeng Set Tekiro", "Rp 75.000", "Blok 14", "Laci IT", "—"]
+            for r in state.active_custom_table_rows
+        )
+
+        # Edit 1 barang untuk mengisi Tanggal Beli tanpa merusak nilai lama
+        obeng_id = next(
+            r["id_aset"]
+            for r in state.active_custom_table_rows
+            if r["cells"][0] == "Obeng Set Tekiro"
+        )
+        state.open_edit_modal(obeng_id)
+        state.set_form_custom_value("tanggal_beli", "2026-12-20")
+        asyncio.run(state.save_asset_form())
+        assert state.form_error == ""
+        assert any(
+            r["cells"] == ["Obeng Set Tekiro", "Rp 75.000", "Blok 14", "Laci IT", "20 Des 2026"]
+            for r in state.active_custom_table_rows
+        )
+
+        # 4. Tabel berisi data tidak bisa dihapus
+        can_delete = state.active_custom_table_can_delete
+        assert can_delete is False
+        state.open_delete_custom_table_dialog()
+        asyncio.run(state.execute_delete_custom_table())
+        assert "tidak bisa dihapus" in state.delete_table_error.lower()
+        assert len(state.custom_tables) == 1
+        state.close_delete_custom_table_dialog()
+
+        # 5. Tambah tabel baru (kosong) dan cek KPI Lainnya
+        state.open_create_custom_table_modal()
+        state.set_custom_table_name_input("Tangga")
+        state.custom_table_cols_draft = [
+            {"label": "Nama", "type": "Teks"},
+            {"label": "Tinggi", "type": "Angka"},
+        ]
+        asyncio.run(state.submit_create_custom_table())
+        assert state.custom_table_error == ""
+        kpi = state.category_kpi_data
+        assert kpi["hero_val"] == "2"
+        assert kpi["c1_val"] == "3"
+        assert kpi["c2_val"] == "Tangga"
+        assert kpi["c3_val"] == "2"
+
+        # 6. Hapus tabel kosong "Tangga" berhasil
+        assert state.active_custom_table_name == "Tangga"
+        can_delete = state.active_custom_table_can_delete
+        assert can_delete is True
+        state.open_delete_custom_table_dialog()
+        asyncio.run(state.execute_delete_custom_table())
+        assert state.delete_table_error == ""
+        assert [t["label"] for t in state.custom_table_tabs] == ["Alat Kerja"]
+
+        # 7. Export CSV tabel kustom aktif menampilkan seluruh kolom tabel tersebut
+        raw_csv, _ = export_mock_assets_csv(
+            {"category": "lainnya", "custom_table_id": state.active_custom_table_id}
+        )
+        csv_rows = list(csv.reader(io.StringIO(raw_csv.decode("utf-8-sig"))))
+        assert csv_rows[0] == [
+            "ID ASET",
+            "NAMA",
+            "HARGA",
+            "LOKASI",
+            "KETERANGAN",
+            "TANGGAL BELI",
+        ]
+        assert len(csv_rows[1:]) == 3
+
+        # 8. Hapus seluruh 3 item di "Alat Kerja", lalu hapus tabelnya
+        for row_id in [r["id_aset"] for r in list(state.active_custom_table_rows)]:
+            state.confirm_delete_asset(row_id)
+            asyncio.run(state.execute_delete_asset())
+        assert state.active_custom_table_item_count == 0
+        can_delete = state.active_custom_table_can_delete
+        assert can_delete is True
+        state.open_delete_custom_table_dialog()
+        asyncio.run(state.execute_delete_custom_table())
+        has_tables = state.has_custom_tables
+        assert has_tables is False
+    finally:
+        MOCK_ASSETS[:] = original_snapshot
+        MOCK_CUSTOM_TABLES[:] = original_tables
+        _PREFIX_COUNTERS.clear()
+        _PREFIX_COUNTERS.update(original_counters)

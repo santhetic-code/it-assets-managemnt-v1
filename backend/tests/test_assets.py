@@ -1070,3 +1070,207 @@ def test_tahap4_kpi_and_csv_more_than_10_items_per_category(
     )
     assert "TABEL / KATEGORI KUSTOM" in hdr_oth and "DATA KOLOM KUSTOM" in hdr_oth
     assert len(rows_oth) == 12
+
+
+def test_tahap5_custom_tables_full_lifecycle(
+    client: TestClient,
+    session: Session,
+) -> None:
+    """Tahap 5 (API): Buat tabel kustom, isi 3 barang, tambah kolom, blok hapus, KPI & CSV."""
+    import csv
+    import io
+
+    headers = _auth_headers(session, "admin_t5", UserRole.ADMINISTRATOR)
+
+    # 1. Buat tabel "Alat Kerja" (Nama: Teks, Harga: Rupiah, Lokasi: Teks, Keterangan: Teks)
+    r_tbl = client.post(
+        "/api/v1/assets/custom-tables",
+        headers=headers,
+        json={
+            "nama": "Alat Kerja",
+            "columns": [
+                {"label": "Nama", "type": "Teks"},
+                {"label": "Harga", "type": "Rupiah"},
+                {"label": "Lokasi", "type": "Teks"},
+                {"label": "Keterangan", "type": "Teks"},
+            ],
+        },
+    )
+    assert r_tbl.status_code == 201
+    tbl_data = r_tbl.json()
+    tbl_id = tbl_data["id"]
+    assert tbl_data["nama"] == "Alat Kerja"
+    assert [c["key"] for c in tbl_data["columns"]] == ["nama", "harga", "lokasi", "keterangan"]
+
+    # Duplikat nama tabel ditolak 409 & tipe kolom tidak valid ditolak 422
+    assert (
+        client.post(
+            "/api/v1/assets/custom-tables",
+            headers=headers,
+            json={"nama": "Alat Kerja", "columns": [{"label": "Nama", "type": "Teks"}]},
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/v1/assets/custom-tables",
+            headers=headers,
+            json={"nama": "Tabel Salah", "columns": [{"label": "A", "type": "Boolean"}]},
+        ).status_code
+        == 422
+    )
+
+    # 2. Isi 3 barang (2 memiliki Lokasi/Keterangan, 1 kosong Lokasi & Keterangan)
+    items_payload = [
+        {
+            "nama": "Obeng Set Tekiro",
+            "harga": "Rp 75.000",
+            "lokasi": "Blok 14",
+            "keterangan": "Laci IT",
+        },
+        {
+            "nama": "Tang Krimping RJ45",
+            "harga": 125000,
+            "lokasi": "Blok 12",
+            "keterangan": "",
+        },
+        {
+            "nama": "LAN Tester",
+            "harga": "60000",
+            "lokasi": "",
+            "keterangan": "",
+        },
+    ]
+    created_ids: list[str] = []
+    for cv in items_payload:
+        res_item = client.post(
+            "/api/v1/assets",
+            headers=headers,
+            json={
+                "kategori": "Lainnya",
+                "custom_table_id": tbl_id,
+                "custom_values": cv,
+            },
+        )
+        assert res_item.status_code == 201, res_item.text
+        created_ids.append(res_item.json()["id_aset"])
+
+    # Verifikasi nilai Rupiah tersimpan sebagai int dan tampil pada query tabel kustom
+    list_res = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "lainnya", "custom_table_id": tbl_id},
+    )
+    assert list_res.status_code == 200
+    list_body = list_res.json()
+    assert list_body["total"] == 3
+    assert len(list_body["custom_tables"]) == 1
+    assert list_body["custom_tables"][0]["item_count"] == 3
+    by_id = {it["id_aset"]: it for it in list_body["items"]}
+    assert by_id[created_ids[0]]["custom_values"]["harga"] == 75000
+    assert by_id[created_ids[0]]["nama_aset"] == "Obeng Set Tekiro"
+    assert by_id[created_ids[2]]["lokasi"] == ""
+
+    # 3. Tambah kolom "Tanggal Beli" (Tanggal): data lama utuh, kolom baru kosong
+    r_add_col = client.post(
+        f"/api/v1/assets/custom-tables/{tbl_id}/columns",
+        headers=headers,
+        json={"label": "Tanggal Beli", "type": "Tanggal"},
+    )
+    assert r_add_col.status_code == 200
+    assert [c["key"] for c in r_add_col.json()["columns"]] == [
+        "nama",
+        "harga",
+        "lokasi",
+        "keterangan",
+        "tanggal_beli",
+    ]
+
+    after_col = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "lainnya", "custom_table_id": tbl_id},
+    ).json()
+    assert after_col["total"] == 3
+    first_after = next(it for it in after_col["items"] if it["id_aset"] == created_ids[0])
+    assert first_after["custom_values"]["nama"] == "Obeng Set Tekiro"
+    assert first_after["custom_values"]["harga"] == 75000
+    assert first_after["custom_values"].get("tanggal_beli", "") == ""
+
+    # Validasi tanggal tidak valid ditolak 422, tanggal valid tersimpan
+    assert (
+        client.put(
+            f"/api/v1/assets/{created_ids[0]}",
+            headers=headers,
+            json={"custom_values": {"tanggal_beli": "bukan-tanggal"}},
+        ).status_code
+        == 422
+    )
+    upd_ok = client.put(
+        f"/api/v1/assets/{created_ids[0]}",
+        headers=headers,
+        json={"custom_values": {"tanggal_beli": "2026-12-20"}},
+    )
+    assert upd_ok.status_code == 200
+    assert upd_ok.json()["custom_values"]["tanggal_beli"] == "2026-12-20"
+    assert upd_ok.json()["custom_values"]["harga"] == 75000
+
+    # 4. Tabel berisi data tidak bisa dihapus (409)
+    del_nonempty = client.delete(
+        f"/api/v1/assets/custom-tables/{tbl_id}",
+        headers=headers,
+    )
+    assert del_nonempty.status_code == 409
+
+    # 5. Buat tabel kedua (kosong) dan cek KPI Lainnya sesuai spesifikasi
+    r_tbl2 = client.post(
+        "/api/v1/assets/custom-tables",
+        headers=headers,
+        json={
+            "nama": "Alat Kebersihan",
+            "columns": [
+                {"label": "Nama", "type": "Teks"},
+                {"label": "Jumlah", "type": "Angka"},
+            ],
+        },
+    )
+    assert r_tbl2.status_code == 201
+    tbl2_id = r_tbl2.json()["id"]
+
+    kpi = client.get(
+        "/api/v1/assets",
+        headers=headers,
+        params={"category": "lainnya"},
+    ).json()["category_kpi"]
+    assert kpi["hero_val"] == "2"
+    assert kpi["c1_val"] == "3"
+    assert kpi["c2_val"] == "Alat Kebersihan"
+    assert kpi["c3_val"] == "2"
+
+    # 6. Export CSV khusus tabel "Alat Kerja" membawa kolom tabel tersebut
+    csv_resp = client.get(
+        "/api/v1/assets/export/csv",
+        headers=headers,
+        params={"category": "lainnya", "custom_table_id": tbl_id},
+    )
+    assert csv_resp.status_code == 200
+    csv_rows = list(csv.reader(io.StringIO(csv_resp.content.decode("utf-8-sig"))))
+    assert csv_rows[0] == ["ID ASET", "NAMA", "HARGA", "LOKASI", "KETERANGAN", "TANGGAL BELI"]
+    assert len(csv_rows[1:]) == 3
+    assert any("Rp 75.000" in r and "20 Des 2026" in r for r in csv_rows[1:])
+
+    # 7. Hapus tabel kosong berhasil, hapus semua item lalu hapus tabel pertama berhasil
+    assert (
+        client.delete(
+            f"/api/v1/assets/custom-tables/{tbl2_id}", headers=headers
+        ).status_code
+        == 200
+    )
+    for cid in created_ids:
+        assert client.delete(f"/api/v1/assets/{cid}", headers=headers).status_code == 200
+    assert (
+        client.delete(
+            f"/api/v1/assets/custom-tables/{tbl_id}", headers=headers
+        ).status_code
+        == 200
+    )

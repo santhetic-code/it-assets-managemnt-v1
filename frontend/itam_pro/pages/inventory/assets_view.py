@@ -59,6 +59,14 @@ def _inventory_header() -> rx.Component:
         title=AssetState.page_title,
         subtitle=AssetState.page_subtitle,
         actions=[
+            rx.cond(
+                AssetState.current_slug == "lainnya",
+                secondary_button(
+                    label="+ Buat Tabel",
+                    on_click=AssetState.open_create_custom_table_modal,
+                ),
+                rx.fragment(),
+            ),
             secondary_button(
                 label="Export CSV",
                 on_click=AssetState.export_active_filtered_csv,
@@ -292,8 +300,157 @@ def _subcategory_tab_bar() -> rx.Component:
                     on_change=AssetState.set_tab,
                 ),
             ),
+            ("lainnya", _lainnya_custom_tab_bar()),
             rx.fragment(),
         ),
+    )
+
+
+def _lainnya_custom_tab_bar() -> rx.Component:
+    """Tab dinamis per tabel kustom di menu Lainnya beserta tombol Tambah Kolom & Hapus Tabel."""
+    return rx.cond(
+        AssetState.has_custom_tables,
+        rx.hstack(
+            rx.hstack(
+                rx.foreach(
+                    AssetState.custom_table_tabs,
+                    lambda t: rx.el.button(
+                        rx.hstack(
+                            rx.text(
+                                t["label"],
+                                font_size=FontSize.SM,
+                                font_weight=rx.cond(
+                                    AssetState.active_custom_table_id == t["key"],
+                                    FontWeight.BOLD,
+                                    FontWeight.MEDIUM,
+                                ),
+                            ),
+                            rx.box(
+                                rx.text(
+                                    t["count"],
+                                    font_size=FontSize.XS,
+                                    font_weight=FontWeight.BOLD,
+                                    color=rx.cond(
+                                        AssetState.active_custom_table_id == t["key"],
+                                        Color.ACCENT,
+                                        Color.MUTED,
+                                    ),
+                                ),
+                                padding="1px 8px",
+                                border_radius=Radius.FULL,
+                                background_color=rx.cond(
+                                    AssetState.active_custom_table_id == t["key"],
+                                    Color.INFO_BG,
+                                    Color.TABLE_HEADER_BG,
+                                ),
+                            ),
+                            spacing="2",
+                            align="center",
+                        ),
+                        type="button",
+                        on_click=AssetState.select_custom_table_tab(t["key"]),
+                        style=rx.Style(
+                            {
+                                "padding": "12px 4px",
+                                "margin_right": "18px",
+                                "background": "transparent",
+                                "border": "none",
+                                "border_bottom": rx.cond(
+                                    AssetState.active_custom_table_id == t["key"],
+                                    f"2.5px solid {Color.ACCENT}",
+                                    "2.5px solid transparent",
+                                ),
+                                "color": rx.cond(
+                                    AssetState.active_custom_table_id == t["key"],
+                                    Color.ACCENT,
+                                    Color.MUTED,
+                                ),
+                                "cursor": "pointer",
+                                "white_space": "nowrap",
+                            }
+                        ),
+                    ),
+                ),
+                spacing="0",
+                align="center",
+                overflow_x="auto",
+                flex="1",
+            ),
+            rx.hstack(
+                rx.el.button(
+                    "+ Tambah Kolom",
+                    type="button",
+                    on_click=AssetState.open_add_column_modal,
+                    style=rx.Style(
+                        {
+                            "height": "32px",
+                            "padding": "0 12px",
+                            "background_color": Color.INFO_BG,
+                            "color": Color.ACCENT,
+                            "border": f"1px solid {Color.ACCENT}",
+                            "border_radius": Radius.CONTROL,
+                            "font_family": FONT_FAMILY,
+                            "font_size": FontSize.XS,
+                            "font_weight": FontWeight.BOLD,
+                            "cursor": "pointer",
+                            "white_space": "nowrap",
+                        }
+                    ),
+                ),
+                rx.el.button(
+                    "Hapus Tabel",
+                    type="button",
+                    disabled=~AssetState.active_custom_table_can_delete,
+                    title=rx.cond(
+                        AssetState.active_custom_table_can_delete,
+                        "Hapus tabel kustom kosong ini",
+                        "Tabel yang masih berisi data tidak bisa dihapus",
+                    ),
+                    on_click=AssetState.open_delete_custom_table_dialog,
+                    style=rx.Style(
+                        {
+                            "height": "32px",
+                            "padding": "0 12px",
+                            "background_color": rx.cond(
+                                AssetState.active_custom_table_can_delete,
+                                Color.DANGER_BG,
+                                Color.TABLE_HEADER_BG,
+                            ),
+                            "color": rx.cond(
+                                AssetState.active_custom_table_can_delete,
+                                Color.DANGER_FG,
+                                Color.MUTED,
+                            ),
+                            "border": "none",
+                            "border_radius": Radius.CONTROL,
+                            "font_family": FONT_FAMILY,
+                            "font_size": FontSize.XS,
+                            "font_weight": FontWeight.BOLD,
+                            "cursor": rx.cond(
+                                AssetState.active_custom_table_can_delete,
+                                "pointer",
+                                "not-allowed",
+                            ),
+                            "opacity": rx.cond(
+                                AssetState.active_custom_table_can_delete,
+                                "1",
+                                "0.65",
+                            ),
+                            "white_space": "nowrap",
+                        }
+                    ),
+                ),
+                spacing="2",
+                align="center",
+                flex_shrink="0",
+            ),
+            width="100%",
+            justify="between",
+            align="center",
+            padding="0 20px",
+            style=rx.Style({"border_bottom": f"1px solid {Color.BORDER}"}),
+        ),
+        rx.fragment(),
     )
 
 
@@ -331,7 +488,15 @@ def _filter_bar_by_slug() -> rx.Component:
             "on_change": AssetState.set_status_filter,
         },
     ]
-    return _build_bar("Cari ID aset, nama, SN/PID...", default_selects)
+    return rx.cond(
+        AssetState.current_slug == "lainnya",
+        rx.cond(
+            AssetState.has_custom_tables,
+            _build_bar("Cari data pada tabel kustom...", []),
+            rx.fragment(),
+        ),
+        _build_bar("Cari ID aset, nama, SN/PID...", default_selects),
+    )
 
 
 def _table_by_slug() -> rx.Component:
@@ -428,9 +593,605 @@ def _table_by_slug() -> rx.Component:
                 ),
             ),
             ("jaringan", _build_table(COLS_JARINGAN)),
-            ("lainnya", _build_table(COLS_LAINNYA)),
+            ("lainnya", _lainnya_custom_table_view()),
             _build_table(COLS_ALL),
         ),
+    )
+
+
+def _lainnya_custom_table_view() -> rx.Component:
+    """Tabel dinamis untuk menu Lainnya: setiap tab menampilkan kolomnya sendiri."""
+    return rx.cond(
+        AssetState.has_custom_tables,
+        rx.box(
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        rx.table.column_header_cell(
+                            "ID ASET",
+                            style=rx.Style(
+                                {
+                                    "font_size": "11px",
+                                    "font_weight": FontWeight.BOLD,
+                                    "color": Color.MUTED,
+                                    "letter_spacing": "0.05em",
+                                    "white_space": "nowrap",
+                                }
+                            ),
+                        ),
+                        rx.foreach(
+                            AssetState.active_custom_table_columns,
+                            lambda c: rx.table.column_header_cell(
+                                c["label"],
+                                style=rx.Style(
+                                    {
+                                        "font_size": "11px",
+                                        "font_weight": FontWeight.BOLD,
+                                        "color": Color.MUTED,
+                                        "letter_spacing": "0.05em",
+                                        "text_transform": "uppercase",
+                                        "white_space": "nowrap",
+                                    }
+                                ),
+                            ),
+                        ),
+                        rx.table.column_header_cell(
+                            "AKSI",
+                            style=rx.Style(
+                                {
+                                    "font_size": "11px",
+                                    "font_weight": FontWeight.BOLD,
+                                    "color": Color.MUTED,
+                                    "letter_spacing": "0.05em",
+                                    "text_align": "right",
+                                    "white_space": "nowrap",
+                                }
+                            ),
+                        ),
+                    )
+                ),
+                rx.table.body(
+                    rx.foreach(
+                        AssetState.active_custom_table_rows,
+                        lambda r: rx.table.row(
+                            rx.table.cell(
+                                rx.el.button(
+                                    r["id_aset"],
+                                    type="button",
+                                    on_click=AssetState.open_drawer(r["id_aset"]),
+                                    style=rx.Style(
+                                        {
+                                            "background": "transparent",
+                                            "border": "none",
+                                            "padding": "0",
+                                            "font_family": "monospace",
+                                            "font_size": FontSize.SM,
+                                            "font_weight": FontWeight.BOLD,
+                                            "color": Color.ACCENT_BRIGHT,
+                                            "cursor": "pointer",
+                                            "white_space": "nowrap",
+                                        }
+                                    ),
+                                ),
+                            ),
+                            rx.foreach(
+                                r["cells"],
+                                lambda cell_val: rx.table.cell(
+                                    rx.text(
+                                        cell_val,
+                                        font_size=FontSize.SM,
+                                        color=Color.TEXT,
+                                    ),
+                                ),
+                            ),
+                            rx.table.cell(
+                                rx.hstack(
+                                    rx.el.button(
+                                        "Edit",
+                                        type="button",
+                                        on_click=AssetState.open_edit_modal(r["id_aset"]),
+                                        style=rx.Style(
+                                            {
+                                                "background": "transparent",
+                                                "border": "none",
+                                                "color": Color.ACCENT_BRIGHT,
+                                                "font_size": FontSize.XS,
+                                                "font_weight": FontWeight.BOLD,
+                                                "cursor": "pointer",
+                                            }
+                                        ),
+                                    ),
+                                    rx.el.button(
+                                        "Hapus",
+                                        type="button",
+                                        on_click=AssetState.confirm_delete_asset(r["id_aset"]),
+                                        style=rx.Style(
+                                            {
+                                                "background": "transparent",
+                                                "border": "none",
+                                                "color": Color.DANGER_FG,
+                                                "font_size": FontSize.XS,
+                                                "font_weight": FontWeight.BOLD,
+                                                "cursor": "pointer",
+                                            }
+                                        ),
+                                    ),
+                                    spacing="3",
+                                    justify="end",
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                variant="surface",
+                width="100%",
+            ),
+            rx.cond(
+                AssetState.active_custom_table_rows.length() == 0,
+                rx.center(
+                    rx.vstack(
+                        rx.text(
+                            f"Belum ada data pada tabel {AssetState.active_custom_table_name}",
+                            font_size=FontSize.SM,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.TEXT,
+                        ),
+                        rx.text(
+                            "Tambahkan barang pertama ke tabel ini atau atur ulang pencarian.",
+                            font_size=FontSize.XS,
+                            color=Color.MUTED,
+                        ),
+                        rx.hstack(
+                            secondary_button("Reset filter", on_click=AssetState.reset_filters),
+                            action_primary_button(
+                                "+ Tambah Barang",
+                                on_click=AssetState.open_add_modal,
+                            ),
+                            spacing="2",
+                            padding_top="4px",
+                        ),
+                        spacing="1",
+                        align="center",
+                    ),
+                    padding="36px 20px",
+                    width="100%",
+                ),
+                rx.fragment(),
+            ),
+            width="100%",
+            overflow_x="auto",
+        ),
+        rx.center(
+            rx.vstack(
+                rx.center(
+                    rx.icon(tag="table", size=24, color=Color.ACCENT),
+                    width="50px",
+                    height="50px",
+                    border_radius="14px",
+                    background_color=Color.INFO_BG,
+                ),
+                rx.text(
+                    "Belum ada tabel kustom",
+                    font_size=FontSize.BASE,
+                    font_weight=FontWeight.BOLD,
+                    color=Color.TEXT,
+                ),
+                rx.text(
+                    "Buat tabel baru dengan kolom sesuai kebutuhan (Teks, Angka, Tanggal, Rupiah).",
+                    font_size=FontSize.XS,
+                    color=Color.MUTED,
+                ),
+                action_primary_button(
+                    "+ Buat Tabel Kustom",
+                    on_click=AssetState.open_create_custom_table_modal,
+                ),
+                spacing="2",
+                align="center",
+            ),
+            padding="48px 24px",
+            width="100%",
+        ),
+    )
+
+
+def _create_custom_table_modal() -> rx.Component:
+    """Modal pembuatan tabel kustom baru pada menu Lainnya."""
+    return rx.cond(
+        AssetState.custom_table_modal_open,
+        rx.box(
+            rx.box(
+                on_click=AssetState.close_create_custom_table_modal,
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "inset": "0",
+                        "background_color": Color.SCRIM,
+                        "z_index": "95",
+                    }
+                ),
+            ),
+            rx.box(
+                rx.vstack(
+                    rx.hstack(
+                        rx.vstack(
+                            rx.heading(
+                                "Buat Tabel Kustom Baru",
+                                font_size=FontSize.SUBTITLE,
+                                font_weight=FontWeight.EXTRABOLD,
+                                color=Color.TEXT,
+                            ),
+                            rx.text(
+                                "Tentukan nama tabel dan daftar kolomnya "
+                                "(Teks, Angka, Tanggal, Rupiah).",
+                                font_size=FontSize.XS,
+                                color=Color.MUTED,
+                            ),
+                            spacing="1",
+                            align="start",
+                        ),
+                        rx.spacer(),
+                        rx.el.button(
+                            rx.icon(tag="x", size=16, color=Color.MUTED),
+                            type="button",
+                            on_click=AssetState.close_create_custom_table_modal,
+                            style=rx.Style(
+                                {
+                                    "background": "transparent",
+                                    "border": "none",
+                                    "cursor": "pointer",
+                                }
+                            ),
+                        ),
+                        width="100%",
+                        align="start",
+                    ),
+                    rx.cond(
+                        AssetState.custom_table_error != "",
+                        rx.box(
+                            rx.text(
+                                AssetState.custom_table_error,
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                                color=Color.DANGER_FG,
+                            ),
+                            padding="10px 12px",
+                            width="100%",
+                            style=rx.Style(
+                                {
+                                    "background_color": Color.DANGER_BG,
+                                    "border_radius": Radius.CONTROL,
+                                }
+                            ),
+                        ),
+                    ),
+                    rx.vstack(
+                        rx.text(
+                            "Nama Tabel *",
+                            font_size=FontSize.XS,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.TEXT,
+                        ),
+                        rx.el.input(
+                            value=AssetState.custom_table_name_input,
+                            on_change=AssetState.set_custom_table_name_input,
+                            style=rx.Style(
+                                {
+                                    "width": "100%",
+                                    "height": "38px",
+                                    "padding": "0 12px",
+                                    "border": f"1px solid {Color.INPUT_BORDER}",
+                                    "border_radius": Radius.CONTROL,
+                                    "font_family": FONT_FAMILY,
+                                    "font_size": FontSize.SM,
+                                }
+                            ),
+                        ),
+                        spacing="1",
+                        align="start",
+                        width="100%",
+                    ),
+                    rx.hstack(
+                        rx.text(
+                            "DAFTAR KOLOM",
+                            font_size=FontSize.GROUP_LABEL,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.ACCENT,
+                            letter_spacing="0.05em",
+                        ),
+                        rx.spacer(),
+                        rx.el.button(
+                            "+ Tambah Kolom",
+                            type="button",
+                            on_click=AssetState.add_custom_table_col_draft,
+                            style=rx.Style(
+                                {
+                                    "padding": "4px 10px",
+                                    "background_color": Color.INFO_BG,
+                                    "color": Color.ACCENT,
+                                    "border": f"1px solid {Color.ACCENT}",
+                                    "border_radius": Radius.CONTROL,
+                                    "font_size": FontSize.XS,
+                                    "font_weight": FontWeight.BOLD,
+                                    "cursor": "pointer",
+                                }
+                            ),
+                        ),
+                        width="100%",
+                        align="center",
+                    ),
+                    rx.vstack(
+                        rx.foreach(
+                            AssetState.custom_table_cols_draft,
+                            lambda col_row, idx: rx.hstack(
+                                rx.el.input(
+                                    value=col_row["label"],
+                                    on_change=AssetState.set_custom_table_col_draft_label(idx),
+                                    style=rx.Style(
+                                        {
+                                            "flex": "1",
+                                            "height": "38px",
+                                            "padding": "0 12px",
+                                            "border": f"1px solid {Color.INPUT_BORDER}",
+                                            "border_radius": Radius.CONTROL,
+                                            "font_family": FONT_FAMILY,
+                                            "font_size": FontSize.SM,
+                                        }
+                                    ),
+                                ),
+                                rx.el.select(
+                                    rx.foreach(
+                                        AssetState.custom_column_type_options,
+                                        lambda t_opt: rx.el.option(t_opt, value=t_opt),
+                                    ),
+                                    value=col_row["type"],
+                                    on_change=AssetState.set_custom_table_col_draft_type(idx),
+                                    style=rx.Style(
+                                        {
+                                            "width": "130px",
+                                            "height": "38px",
+                                            "padding": "0 10px",
+                                            "border": f"1px solid {Color.INPUT_BORDER}",
+                                            "border_radius": Radius.CONTROL,
+                                            "font_family": FONT_FAMILY,
+                                            "font_size": FontSize.SM,
+                                        }
+                                    ),
+                                ),
+                                rx.el.button(
+                                    rx.icon(tag="trash-2", size=14, color=Color.DANGER_FG),
+                                    type="button",
+                                    on_click=AssetState.remove_custom_table_col_draft(idx),
+                                    style=rx.Style(
+                                        {
+                                            "height": "38px",
+                                            "padding": "0 10px",
+                                            "background_color": Color.DANGER_BG,
+                                            "border": "none",
+                                            "border_radius": Radius.CONTROL,
+                                            "cursor": "pointer",
+                                        }
+                                    ),
+                                ),
+                                spacing="2",
+                                width="100%",
+                                align="center",
+                            ),
+                        ),
+                        spacing="2",
+                        width="100%",
+                        max_height="260px",
+                        overflow_y="auto",
+                    ),
+                    rx.hstack(
+                        secondary_button(
+                            "Batal",
+                            on_click=AssetState.close_create_custom_table_modal,
+                        ),
+                        action_primary_button(
+                            rx.cond(
+                                AssetState.is_saving_custom_table,
+                                "Menyimpan...",
+                                "Simpan Tabel",
+                            ),
+                            on_click=AssetState.submit_create_custom_table,
+                        ),
+                        justify="end",
+                        spacing="2",
+                        width="100%",
+                        padding_top="8px",
+                    ),
+                    spacing="3",
+                    width="100%",
+                ),
+                role="dialog",
+                aria_modal="true",
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "top": "50%",
+                        "left": "50%",
+                        "transform": "translate(-50%, -50%)",
+                        "width": "540px",
+                        "max_width": "94vw",
+                        "background_color": Color.SURFACE,
+                        "border": f"1px solid {Color.BORDER}",
+                        "border_radius": Radius.CARD,
+                        "box_shadow": Shadow.POPOVER,
+                        "padding": "24px",
+                        "z_index": "100",
+                    }
+                ),
+            ),
+        ),
+        rx.fragment(),
+    )
+
+
+def _add_column_modal() -> rx.Component:
+    """Modal penambahan kolom baru ke tabel kustom aktif tanpa menghilangkan data lama."""
+    return rx.cond(
+        AssetState.add_column_modal_open,
+        rx.box(
+            rx.box(
+                on_click=AssetState.close_add_column_modal,
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "inset": "0",
+                        "background_color": Color.SCRIM,
+                        "z_index": "95",
+                    }
+                ),
+            ),
+            rx.box(
+                rx.vstack(
+                    rx.hstack(
+                        rx.vstack(
+                            rx.heading(
+                                f"Tambah Kolom · {AssetState.active_custom_table_name}",
+                                font_size=FontSize.SUBTITLE,
+                                font_weight=FontWeight.EXTRABOLD,
+                                color=Color.TEXT,
+                            ),
+                            rx.text(
+                                "Data lama pada tabel ini tetap utuh; "
+                                "nilai kolom baru dibiarkan kosong.",
+                                font_size=FontSize.XS,
+                                color=Color.MUTED,
+                            ),
+                            spacing="1",
+                            align="start",
+                        ),
+                        rx.spacer(),
+                        rx.el.button(
+                            rx.icon(tag="x", size=16, color=Color.MUTED),
+                            type="button",
+                            on_click=AssetState.close_add_column_modal,
+                            style=rx.Style(
+                                {
+                                    "background": "transparent",
+                                    "border": "none",
+                                    "cursor": "pointer",
+                                }
+                            ),
+                        ),
+                        width="100%",
+                        align="start",
+                    ),
+                    rx.cond(
+                        AssetState.add_column_error != "",
+                        rx.box(
+                            rx.text(
+                                AssetState.add_column_error,
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                                color=Color.DANGER_FG,
+                            ),
+                            padding="10px 12px",
+                            width="100%",
+                            style=rx.Style(
+                                {
+                                    "background_color": Color.DANGER_BG,
+                                    "border_radius": Radius.CONTROL,
+                                }
+                            ),
+                        ),
+                    ),
+                    rx.vstack(
+                        rx.text(
+                            "Nama Kolom *",
+                            font_size=FontSize.XS,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.TEXT,
+                        ),
+                        rx.el.input(
+                            value=AssetState.add_column_label_input,
+                            on_change=AssetState.set_add_column_label_input,
+                            style=rx.Style(
+                                {
+                                    "width": "100%",
+                                    "height": "38px",
+                                    "padding": "0 12px",
+                                    "border": f"1px solid {Color.INPUT_BORDER}",
+                                    "border_radius": Radius.CONTROL,
+                                    "font_family": FONT_FAMILY,
+                                    "font_size": FontSize.SM,
+                                }
+                            ),
+                        ),
+                        spacing="1",
+                        align="start",
+                        width="100%",
+                    ),
+                    rx.vstack(
+                        rx.text(
+                            "Tipe Kolom *",
+                            font_size=FontSize.XS,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.TEXT,
+                        ),
+                        rx.el.select(
+                            rx.foreach(
+                                AssetState.custom_column_type_options,
+                                lambda t_opt: rx.el.option(t_opt, value=t_opt),
+                            ),
+                            value=AssetState.add_column_type_input,
+                            on_change=AssetState.set_add_column_type_input,
+                            style=rx.Style(
+                                {
+                                    "width": "100%",
+                                    "height": "38px",
+                                    "padding": "0 12px",
+                                    "border": f"1px solid {Color.INPUT_BORDER}",
+                                    "border_radius": Radius.CONTROL,
+                                    "font_family": FONT_FAMILY,
+                                    "font_size": FontSize.SM,
+                                }
+                            ),
+                        ),
+                        spacing="1",
+                        align="start",
+                        width="100%",
+                    ),
+                    rx.hstack(
+                        secondary_button("Batal", on_click=AssetState.close_add_column_modal),
+                        action_primary_button(
+                            rx.cond(
+                                AssetState.is_saving_column,
+                                "Menyimpan...",
+                                "Simpan Kolom",
+                            ),
+                            on_click=AssetState.submit_add_column,
+                        ),
+                        justify="end",
+                        spacing="2",
+                        width="100%",
+                        padding_top="8px",
+                    ),
+                    spacing="3",
+                    width="100%",
+                ),
+                role="dialog",
+                aria_modal="true",
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "top": "50%",
+                        "left": "50%",
+                        "transform": "translate(-50%, -50%)",
+                        "width": "440px",
+                        "max_width": "94vw",
+                        "background_color": Color.SURFACE,
+                        "border": f"1px solid {Color.BORDER}",
+                        "border_radius": Radius.CARD,
+                        "box_shadow": Shadow.POPOVER,
+                        "padding": "24px",
+                        "z_index": "100",
+                    }
+                ),
+            ),
+        ),
+        rx.fragment(),
     )
 
 
@@ -488,6 +1249,8 @@ def assets_view_page() -> rx.Component:
             tabs=(("detail", "Rincian Aset"), ("history", "Riwayat & Log")),
         ),
         asset_form_modal(),
+        _create_custom_table_modal(),
+        _add_column_modal(),
         confirm_delete_dialog(
             is_open=AssetState.delete_dialog_open,
             title="Hapus Unit Aset?",
@@ -499,6 +1262,18 @@ def assets_view_page() -> rx.Component:
             on_confirm=AssetState.execute_delete_asset,
             error_message=AssetState.delete_error,
             is_loading=AssetState.is_deleting,
+        ),
+        confirm_delete_dialog(
+            is_open=AssetState.delete_table_dialog_open,
+            title="Hapus Tabel Kustom?",
+            description=(
+                f"Apakah Anda yakin ingin menghapus tabel '{AssetState.table_to_delete_name}'? "
+                "Tabel yang masih berisi data tidak dapat dihapus."
+            ),
+            on_cancel=AssetState.close_delete_custom_table_dialog,
+            on_confirm=AssetState.execute_delete_custom_table,
+            error_message=AssetState.delete_table_error,
+            is_loading=AssetState.is_deleting_table,
         ),
         spacing="0",
         style=rx.Style({"gap": Space.S4}),

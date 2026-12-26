@@ -1405,7 +1405,7 @@ def _resolve_custom_table_columns_def(
         lbl_low = c.label.lower()
         if lbl_low in seen_labels:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"Kolom '{c.label}' sudah ada pada tabel ini",
             )
         seen_labels.add(lbl_low)
@@ -1457,7 +1457,7 @@ def _prepare_custom_asset_fields(
         coerced = validate_and_coerce_custom_values(list(table.columns or []), merged_raw)
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
 
@@ -3722,7 +3722,7 @@ def _apply_asset_update(
                 update_data["lokasi"] = _validate_location(str(update_data["lokasi"]))
             except ValueError as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=str(exc),
                 ) from exc
 
