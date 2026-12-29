@@ -1232,10 +1232,33 @@ def allocate_next_asset_id(kategori: str, jenis: str = "") -> str:
     return next_id
 
 
+_MAINTENANCE_LOCKED_ATTRS = frozenset(
+    {
+        "terakhir_cleaning",
+        "cleaning_berikutnya",
+        "terakhir_service",
+        "service_berikutnya",
+        "has_maintenance_records",
+    }
+)
+
+
+def _clean_date_attr_value(raw: Any) -> str:
+    """Normalisasi atribut tanggal manual AC/Kendaraan ke ISO YYYY-MM-DD atau string kosong."""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text or text in ("-", "—"):
+        return ""
+    parsed = _parse_date_value(text)
+    return parsed.isoformat() if parsed is not None else text
+
+
 def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
     """Ratakan dict `attributes` ke level atas untuk konsumsi `reusable_data_table`."""
     row = deepcopy(asset)
-    attrs: dict[str, Any] = row.get("attributes") or {}
+    attrs: dict[str, Any] = dict(row.get("attributes") or {})
+    row["attributes"] = attrs
     for k, v in attrs.items():
         if k == "konektivitas":
             row[k] = list(v) if isinstance(v, list) else []
@@ -1287,8 +1310,57 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
         or row.get("parent_asset_id")
         or "—"
     )
-    row["terakhir_cleaning"] = attrs.get("terakhir_cleaning") or "—"
-    row["cleaning_berikutnya"] = attrs.get("cleaning_berikutnya") or "—"
+    kat_low = kat.strip().lower()
+    tag_u = str(row.get("id_aset") or "").strip().upper()
+    has_maint_records = False
+    if kat_low in ("ac", "kendaraan", "mobil", "motor") and tag_u:
+        last_map, next_map, has_any = _get_mock_maintenance_dates({tag_u})
+        has_maint_records = tag_u in has_any
+        last_dt = last_map.get(tag_u)
+        next_dt = next_map.get(tag_u)
+        rel_last_iso = last_dt.isoformat() if isinstance(last_dt, date) else ""
+        rel_next_iso = next_dt.isoformat() if isinstance(next_dt, date) else ""
+    else:
+        rel_last_iso = ""
+        rel_next_iso = ""
+
+    terakhir_cleaning_iso = (
+        rel_last_iso
+        if has_maint_records
+        else _clean_date_attr_value(attrs.get("terakhir_cleaning"))
+    )
+    cleaning_berikutnya_iso = (
+        rel_next_iso
+        if has_maint_records
+        else _clean_date_attr_value(attrs.get("cleaning_berikutnya"))
+    )
+    terakhir_service_iso = (
+        rel_last_iso
+        if has_maint_records
+        else _clean_date_attr_value(attrs.get("terakhir_service"))
+    )
+    service_berikutnya_iso = (
+        rel_next_iso
+        if has_maint_records
+        else _clean_date_attr_value(attrs.get("service_berikutnya"))
+    )
+
+    row["has_maintenance_records"] = has_maint_records
+    if kat_low == "ac":
+        attrs["has_maintenance_records"] = has_maint_records
+        attrs["terakhir_cleaning"] = terakhir_cleaning_iso
+        attrs["cleaning_berikutnya"] = cleaning_berikutnya_iso
+    elif kat_low in ("kendaraan", "mobil", "motor"):
+        attrs["has_maintenance_records"] = has_maint_records
+        attrs["terakhir_service"] = terakhir_service_iso
+        attrs["service_berikutnya"] = service_berikutnya_iso
+
+    row["terakhir_cleaning"] = (
+        format_tanggal_id(terakhir_cleaning_iso) if terakhir_cleaning_iso else "—"
+    )
+    row["cleaning_berikutnya"] = (
+        format_tanggal_id(cleaning_berikutnya_iso) if cleaning_berikutnya_iso else "—"
+    )
     row["ruangan"] = attrs.get("ruangan") or "—"
     row["jenis_kendaraan"] = attrs.get("jenis_kendaraan") or kat or "—"
     row["merk_tipe"] = attrs.get("merk_tipe") or row.get("nama_aset") or "—"
@@ -1307,8 +1379,12 @@ def flatten_asset_row(asset: dict[str, Any]) -> dict[str, Any]:
         row["masa_berlaku_pajak"] = format_tanggal_id(pajak_5)
     else:
         row["masa_berlaku_pajak"] = "—"
-    row["terakhir_service"] = attrs.get("terakhir_service") or "—"
-    row["service_berikutnya"] = attrs.get("service_berikutnya") or "—"
+    row["terakhir_service"] = (
+        format_tanggal_id(terakhir_service_iso) if terakhir_service_iso else "—"
+    )
+    row["service_berikutnya"] = (
+        format_tanggal_id(service_berikutnya_iso) if service_berikutnya_iso else "—"
+    )
     row["jenis_furnitur"] = attrs.get("jenis_furnitur") or kat or "—"
     row["jenis_perangkat"] = attrs.get("jenis_perangkat") or kat or "—"
     row["ip_ssid"] = attrs.get("ip_ssid") or "—"
@@ -1475,47 +1551,27 @@ def _format_location_names(locations: set[str]) -> str:
 def _get_mock_maintenance_dates(
     asset_ids: set[str],
 ) -> tuple[dict[str, date], dict[str, date], set[str]]:
-    """Ambil tanggal terakhir & jadwal berikutnya dari mock Maintenance untuk AC & Kendaraan."""
+    """Ambil tanggal terakhir (realisasi selesai terbaru) & berikutnya (jadwal terbuka terdekat)."""
     if not asset_ids:
         return {}, {}, set()
     try:
         from itam_pro.services.mock.maintenance_mock import (
-            MOCK_MAINTENANCE_LOGS,
-            MOCK_MAINTENANCE_PLANS,
+            get_mock_asset_maintenance_summary,
         )
     except Exception:
         return {}, {}, set()
 
+    maint_summary = get_mock_asset_maintenance_summary(asset_ids)
     last_map: dict[str, date] = {}
     next_map: dict[str, date] = {}
     has_any: set[str] = set()
-    for plan in MOCK_MAINTENANCE_PLANS:
-        aid = str(plan.get("objek_asset_id") or "").strip().upper()
-        if aid not in asset_ids:
-            continue
-        has_any.add(aid)
-        nxt = _parse_date_value(plan.get("jadwal_berikutnya"))
-        if nxt is not None and (aid not in next_map or nxt < next_map[aid]):
-            next_map[aid] = nxt
-        lst = _parse_date_value(
-            plan.get("terakhir_dikerjakan")
-            or plan.get("terakhir_tanggal")
-            or plan.get("tanggal_terakhir")
-        )
-        if lst is not None and (aid not in last_map or lst > last_map[aid]):
-            last_map[aid] = lst
-    for log in MOCK_MAINTENANCE_LOGS:
-        aid = str(log.get("objek_asset_id") or "").strip().upper()
-        if aid not in asset_ids:
-            continue
-        has_any.add(aid)
-        lst = _parse_date_value(
-            log.get("tanggal_selesai")
-            or log.get("tanggal")
-            or log.get("tgl_selesai")
-        )
-        if lst is not None and (aid not in last_map or lst > last_map[aid]):
-            last_map[aid] = lst
+    for tag_u, info in maint_summary.items():
+        if info.get("has_records"):
+            has_any.add(tag_u)
+        if isinstance(info.get("last_date"), date):
+            last_map[tag_u] = info["last_date"]
+        if isinstance(info.get("next_date"), date):
+            next_map[tag_u] = info["next_date"]
     return last_map, next_map, has_any
 
 
@@ -2634,6 +2690,15 @@ def create_mock_assets(
     created: list[dict[str, Any]] = []
     kategori = str(payload.get("kategori", "Lainnya"))
     attrs = deepcopy(payload.get("attributes") or {})
+    attrs.pop("has_maintenance_records", None)
+    for m_key in (
+        "terakhir_cleaning",
+        "cleaning_berikutnya",
+        "terakhir_service",
+        "service_berikutnya",
+    ):
+        if m_key in attrs:
+            attrs[m_key] = _clean_date_attr_value(attrs[m_key])
     jenis_hint = str(attrs.get("jenis") or "")
 
     if kategori == "Server":
@@ -2723,10 +2788,33 @@ def update_mock_asset(
                 if "kategori" in payload and payload["kategori"] is not None
                 else str(item["kategori"])
             )
+            orig_attrs = deepcopy(item.get("attributes") or {})
             if "attributes" in payload and isinstance(payload["attributes"], dict):
                 attrs = deepcopy(payload["attributes"])
             else:
-                attrs = deepcopy(item.get("attributes") or {})
+                attrs = deepcopy(orig_attrs)
+            attrs.pop("has_maintenance_records", None)
+
+            tag_u = str(item.get("id_aset") or "").strip().upper()
+            kat_check = kategori.strip().lower()
+            maint_locked = False
+            if kat_check in ("ac", "kendaraan", "mobil", "motor") and tag_u:
+                _, _, has_any = _get_mock_maintenance_dates({tag_u})
+                maint_locked = tag_u in has_any
+
+            for m_key in (
+                "terakhir_cleaning",
+                "cleaning_berikutnya",
+                "terakhir_service",
+                "service_berikutnya",
+            ):
+                if maint_locked:
+                    if m_key in orig_attrs:
+                        attrs[m_key] = orig_attrs[m_key]
+                    else:
+                        attrs.pop(m_key, None)
+                elif m_key in attrs:
+                    attrs[m_key] = _clean_date_attr_value(attrs[m_key])
 
             raw_nama = payload.get("nama_aset")
             nama_aset = (

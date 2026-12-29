@@ -70,12 +70,64 @@ def _to_plain(val: Any) -> Any:
     return val
 
 
+_MAINTENANCE_DATE_ATTRS = frozenset(
+    {
+        "terakhir_cleaning",
+        "cleaning_berikutnya",
+        "terakhir_service",
+        "service_berikutnya",
+    }
+)
+
+_MONTH_ID_TO_NUM: dict[str, int] = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "mei": 5,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "agu": 8,
+    "ags": 8,
+    "aug": 8,
+    "sep": 9,
+    "okt": 10,
+    "oct": 10,
+    "nov": 11,
+    "des": 12,
+    "dec": 12,
+}
+
+
 def _clean_display(val: Any) -> str:
     """Bersihkan nilai placeholder tampilan ('—', '-') menjadi string kosong."""
     if val is None:
         return ""
     text = str(val).strip()
     return "" if text in ("—", "-") else text
+
+
+def _to_iso_date_str(val: Any) -> str:
+    """Konversi nilai tanggal (ISO atau DD MMM YYYY) ke YYYY-MM-DD untuk input form."""
+    cleaned = _clean_display(val)
+    if not cleaned:
+        return ""
+    try:
+        return date.fromisoformat(cleaned[:10]).isoformat()
+    except ValueError:
+        pass
+    parts = cleaned.split()
+    if len(parts) == 3:
+        try:
+            day = int(parts[0])
+            month = _MONTH_ID_TO_NUM.get(parts[1][:3].lower())
+            year = int(parts[2])
+            if month:
+                return date(year, month, day).isoformat()
+        except ValueError:
+            return cleaned
+    return cleaned
 
 
 def _parse_ups_pc_list(raw: Any) -> list[str]:
@@ -262,6 +314,7 @@ class AssetState(rx.State):
 
     # Field Spesifikasi Kategori pada Form (disimpan ke asset.attributes)
     form_attributes: dict[str, Any] = {}
+    form_maintenance_dates_locked: bool = False
     form_sub_kategori: str = "Operasional"
     form_custom_table_id: str = ""
     form_custom_table_name: str = ""
@@ -1279,10 +1332,13 @@ class AssetState(rx.State):
         item = self._get_active_item()
         if not item:
             return []
-        code = str(item.get("id_aset", ""))
-        from itam_pro.services.mock.maintenance_mock import MOCK_MAINTENANCE_LOGS
+        code = str(item.get("id_aset", "")).strip().upper()
+        if not code:
+            return []
+        from itam_pro.services.mock.maintenance_mock import query_maintenance_logs
 
-        return [log for log in MOCK_MAINTENANCE_LOGS if log.get("objek_asset_id") == code]
+        res = query_maintenance_logs({"asset_id": code}, page=1, page_size=50)
+        return list(res.get("items") or [])
 
     @rx.var(cache=True)
     def active_history_info(self) -> list[dict[str, str]]:
@@ -1775,15 +1831,15 @@ class AssetState(rx.State):
             "kapasitas_watt": "",
             "id_pc_terhubung": "",
             "ruangan": "",
-            "terakhir_cleaning": "—",
-            "cleaning_berikutnya": "—",
+            "terakhir_cleaning": "",
+            "cleaning_berikutnya": "",
             "jenis_kendaraan": "",
             "merk_tipe": "",
             "plat_nomor": "",
             "pajak_tahunan": "",
             "pajak_5tahunan": "",
-            "terakhir_service": "—",
-            "service_berikutnya": "—",
+            "terakhir_service": "",
+            "service_berikutnya": "",
             "jenis_furnitur": "",
             "jenis_perangkat": "",
             "ip_ssid": "",
@@ -1914,6 +1970,7 @@ class AssetState(rx.State):
         self.form_warning = ""
         self.form_sn_warning = ""
         self.is_saving = False
+        self.form_maintenance_dates_locked = False
         self.form_orig_item = {}
         self.form_initial_snapshot = {}
         self.form_orig_empty_required = []
@@ -1997,7 +2054,14 @@ class AssetState(rx.State):
 
         attrs: dict[str, Any] = dict(self.form_attributes)
         raw_attrs: dict[str, Any] = _to_plain(plain_item.get("attributes") or {})
+        has_maint_records = bool(
+            plain_item.get("has_maintenance_records")
+            or raw_attrs.get("has_maintenance_records", False)
+        )
+        self.form_maintenance_dates_locked = (mode == "edit") and has_maint_records
         for k, v in raw_attrs.items():
+            if k == "has_maintenance_records":
+                continue
             if k == "konektivitas" and isinstance(v, list):
                 attrs[k] = [str(x) for x in v]
             elif k == "custom_fields" and isinstance(v, list):
@@ -2009,8 +2073,30 @@ class AssetState(rx.State):
                     for r in v
                     if isinstance(r, dict)
                 ] or [{"label": "Harga", "value": ""}]
+            elif k in _MAINTENANCE_DATE_ATTRS:
+                attrs[k] = "" if mode != "edit" else _to_iso_date_str(v)
             else:
                 attrs[k] = _clean_display(v)
+
+        if mode == "edit":
+            if kategori == "AC":
+                if not attrs.get("terakhir_cleaning"):
+                    attrs["terakhir_cleaning"] = _to_iso_date_str(
+                        plain_item.get("terakhir_cleaning")
+                    )
+                if not attrs.get("cleaning_berikutnya"):
+                    attrs["cleaning_berikutnya"] = _to_iso_date_str(
+                        plain_item.get("cleaning_berikutnya")
+                    )
+            elif kategori == "Kendaraan":
+                if not attrs.get("terakhir_service"):
+                    attrs["terakhir_service"] = _to_iso_date_str(
+                        plain_item.get("terakhir_service")
+                    )
+                if not attrs.get("service_berikutnya"):
+                    attrs["service_berikutnya"] = _to_iso_date_str(
+                        plain_item.get("service_berikutnya")
+                    )
 
         if kategori == "Komputer":
             j_val = _clean_display(attrs.get("jenis")) or _clean_display(plain_item.get("jenis"))
@@ -2313,6 +2399,8 @@ class AssetState(rx.State):
 
     @rx.event
     def set_form_attr(self, key: str, val: str) -> None:
+        if self.form_maintenance_dates_locked and key in _MAINTENANCE_DATE_ATTRS:
+            return
         updated = dict(self.form_attributes)
         updated[key] = val
         self.form_attributes = updated
@@ -2347,6 +2435,10 @@ class AssetState(rx.State):
         kat = self.form_kategori
         sub = self.form_sub_kategori
         attrs: dict[str, Any] = _to_plain(self.form_attributes or {})
+        attrs.pop("has_maintenance_records", None)
+        for m_key in _MAINTENANCE_DATE_ATTRS:
+            if m_key in attrs:
+                attrs[m_key] = _to_iso_date_str(attrs[m_key])
         user_val = self.form_digunakan_oleh.strip()
         nama_input = self.form_nama_aset.strip()
         status_final = self.form_status
@@ -2562,7 +2654,10 @@ class AssetState(rx.State):
                 "custom_values",
                 "custom_fields",
                 "ringkasan_kolom_kustom",
+                "has_maintenance_records",
             ):
+                continue
+            if self.form_maintenance_dates_locked and k in _MAINTENANCE_DATE_ATTRS:
                 continue
             if v != snap_attrs.get(k):
                 attrs_diff[k] = v
@@ -2622,7 +2717,9 @@ class AssetState(rx.State):
         if kat_changed:
             edit_payload["attributes"] = attrs
         elif attrs_diff:
-            merged_attrs = dict(orig_attrs)
+            merged_attrs = {
+                k: v for k, v in orig_attrs.items() if k != "has_maintenance_records"
+            }
             merged_attrs.update(attrs_diff)
             if "id_pc_terhubung" in attrs_diff and "beban_perangkat" in orig_attrs:
                 merged_attrs["beban_perangkat"] = attrs_diff["id_pc_terhubung"]

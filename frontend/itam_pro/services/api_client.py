@@ -54,6 +54,8 @@ from itam_pro.services.mock.ip_mock import (
 from itam_pro.services.mock.maintenance_mock import (
     action_buat_jadwal_massal,
     action_tandai_selesai,
+    create_mock_maintenance_plan,
+    get_mock_maintenance_assets_catalog,
     query_maintenance_logs,
     query_maintenance_plans,
 )
@@ -2429,6 +2431,80 @@ class APIClient:
         res = await self.request("GET", "/api/v1/maintenance", params=params)
         return res if isinstance(res, dict) else {"items": [], "total": 0}
 
+    async def get_maintenance_assets_catalog(
+        self,
+        kategori: str = "",
+        lokasi: str = "",
+        ruangan: str = "",
+    ) -> dict[str, Any]:
+        if USE_MOCK:
+            return get_mock_maintenance_assets_catalog(
+                kategori=kategori,
+                lokasi=lokasi,
+                ruangan=ruangan,
+            )
+        params: dict[str, Any] = {}
+        if kategori:
+            params["kategori"] = kategori
+        if lokasi:
+            params["lokasi"] = lokasi
+        if ruangan:
+            params["ruangan"] = ruangan
+        res = await self.request(
+            "GET",
+            "/api/v1/maintenance/assets-catalog",
+            params=params or None,
+        )
+        return res if isinstance(res, dict) else {"items": [], "asset_counts": {}}
+
+    async def create_maintenance_plan(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        if USE_MOCK:
+            return create_mock_maintenance_plan(
+                objek_tipe=str(payload.get("objek_tipe") or "Satu aset"),
+                kategori=str(payload.get("kategori") or "AC"),
+                kegiatan=str(payload.get("judul") or payload.get("kegiatan") or ""),
+                jenis=str(
+                    payload.get("jenis_maintenance")
+                    or payload.get("jenis")
+                    or "Preventif"
+                ),
+                interval_nilai=int(payload.get("interval_nilai") or 3),
+                interval_satuan=str(payload.get("interval_satuan") or "bulan"),
+                pelaksana_tipe=str(payload.get("pelaksana_tipe") or "Internal"),
+                pic=str(payload.get("teknisi") or payload.get("pic") or "Ridho"),
+                asset_id=str(payload.get("id_aset") or ""),
+                lokasi=str(payload.get("lokasi") or ""),
+                ruangan=str(payload.get("ruangan") or ""),
+                terakhir_dilakukan=str(payload.get("tanggal_selesai") or ""),
+                jadwal_berikutnya=str(payload.get("tanggal_jadwal") or ""),
+            )
+        res = await self.request("POST", "/api/v1/maintenance", json_data=payload)
+        return res if isinstance(res, dict) else {}
+
+    async def complete_maintenance(
+        self,
+        plan_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        if USE_MOCK:
+            return action_tandai_selesai(
+                plan_id=plan_id,
+                tgl_selesai=str(payload.get("tanggal_selesai") or ""),
+                hasil=str(payload.get("hasil") or "Normal"),
+                catatan=str(payload.get("catatan") or ""),
+                pic=str(payload.get("pic") or payload.get("teknisi") or "Ridho"),
+                biaya=int(payload.get("biaya") or 0),
+            )
+        res = await self.request(
+            "POST",
+            f"/api/v1/maintenance/{plan_id}/complete",
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
     async def mark_maintenance_complete(
         self,
         plan_id: str,
@@ -2455,13 +2531,35 @@ class APIClient:
 
     async def create_bulk_maintenance(
         self,
-        kategori: str,
-        kegiatan: str,
-        jenis: str,
-        frekuensi: str,
-        tgl_mulai: str,
-        pic: str,
-    ) -> bool:
+        kategori: dict[str, Any] | str,
+        kegiatan: str = "",
+        jenis: str = "Preventif",
+        frekuensi: str = "Bulanan",
+        tgl_mulai: str = "",
+        pic: str = "Ridho",
+    ) -> dict[str, Any] | bool:
+        if isinstance(kategori, dict):
+            payload = kategori
+            if USE_MOCK:
+                action_buat_jadwal_massal(
+                    str(payload.get("kategori") or "Semua"),
+                    str(payload.get("judul") or payload.get("kegiatan") or ""),
+                    str(
+                        payload.get("jenis_maintenance")
+                        or payload.get("jenis")
+                        or "Preventif"
+                    ),
+                    str(payload.get("siklus") or payload.get("frekuensi") or "Bulanan"),
+                    str(payload.get("tanggal_jadwal") or payload.get("tgl_mulai") or ""),
+                    str(payload.get("teknisi") or payload.get("pic") or "Ridho"),
+                )
+                return {"created_count": 1, "items": []}
+            res = await self.request(
+                "POST",
+                "/api/v1/maintenance/bulk",
+                json_data=payload,
+            )
+            return res if isinstance(res, dict) else {"created_count": 0, "items": []}
         if USE_MOCK:
             action_buat_jadwal_massal(kategori, kegiatan, jenis, frekuensi, tgl_mulai, pic)
             return True

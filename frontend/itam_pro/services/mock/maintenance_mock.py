@@ -8,7 +8,8 @@ from copy import deepcopy
 from datetime import date, datetime
 from typing import Any
 
-from itam_pro.services.mock.seed import MOCK_ASSETS
+from itam_pro.services.mock.master_data import MASTER_LOKASI
+from itam_pro.services.mock.seed import MOCK_ASSETS, normalize_mock_location
 from itam_pro.services.recurrence import (
     add_interval_clamped,
     next_due,
@@ -138,6 +139,23 @@ MAINTENANCE_TEMPLATES: dict[str, dict[str, Any]] = {
             "Cek suhu & port switch",
         ],
     },
+    "Kendaraan": {
+        "nama": "Kendaraan",
+        "kategori": "Kendaraan",
+        "objek_tipe": "aset",
+        "kegiatan": "Servis berkala & ganti oli mesin",
+        "jenis": "Preventif",
+        "interval_nilai": 3,
+        "interval_satuan": "bulan",
+        "interval_pemakaian": 5000,
+        "pelaksana_tipe": "Vendor",
+        "pelaksana_nama": "Bengkel Resmi",
+        "checklist": [
+            "Ganti oli mesin",
+            "Cek rem & ban",
+            "Cek lampu & kelistrikan",
+        ],
+    },
     "Kustom": {
         "nama": "Kustom",
         "kategori": "Fasilitas",
@@ -156,110 +174,195 @@ MAINTENANCE_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 MASTER_ROOMS_BY_LOCATION: dict[str, list[str]] = {
-    "Kantor Blok 12": ["Ruang Kerja", "Ruang Meeting", "Gudang IT"],
-    "Kantor Blok 13": ["Ruang Kerja", "Ruang CS Shift", "Lobby"],
-    "Kantor Blok 14": ["Ruang Server", "Ruang Kerja", "Ruang Direksi"],
-    "Ruko Rinjani": ["Ruang Konter", "Gudang"],
-    "Mess Blok 12": ["Ruang Utama", "Area Parkir"],
+    "Blok 12": [],
+    "Blok 13": [],
+    "Blok 14": [],
+    "Ruko Konter": [],
 }
+
+MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "PC & Server": ("Komputer", "PC", "Server", "Laptop"),
+    "PC": ("Komputer", "PC", "Laptop"),
+    "Server": ("Server",),
+    "UPS": ("UPS",),
+    "AC": ("AC",),
+    "Jaringan": ("Jaringan", "Router", "Switch", "Router/Switch", "Access Point"),
+    "Kendaraan": ("Kendaraan", "Mobil", "Motor"),
+    "CCTV": ("CCTV",),
+    "Fasilitas": ("Furnitur", "Meja", "Kursi", "Lemari", "Lainnya", "Aset lain"),
+    "Genset": ("Genset",),
+}
+
+
+def normalize_mock_maintenance_category(asset_kategori: str, nama_aset: str = "") -> str:
+    """Memetakan kategori aset dari MOCK_ASSETS ke kategori tab halaman Maintenance."""
+    kat_low = (asset_kategori or "").strip().lower()
+    nama_low = (nama_aset or "").strip().lower()
+    if kat_low == "genset" or "genset" in nama_low:
+        return "Genset"
+    if kat_low in ("komputer", "pc", "server", "laptop"):
+        return "PC & Server"
+    if kat_low == "ups":
+        return "UPS"
+    if kat_low == "ac":
+        return "AC"
+    if kat_low in ("kendaraan", "mobil", "motor"):
+        return "Kendaraan"
+    if kat_low in ("jaringan", "router", "switch", "router/switch", "access point"):
+        return "Jaringan"
+    if kat_low == "cctv":
+        return "CCTV"
+    return "Fasilitas"
+
+
+def match_mock_maintenance_category(
+    asset_kategori: str,
+    target_category: str,
+    nama_aset: str = "",
+) -> bool:
+    """Memeriksa apakah aset cocok dengan kategori Maintenance tertentu."""
+    target_clean = (target_category or "").strip()
+    if not target_clean or target_clean.lower() in ("semua", "all"):
+        return True
+    kat_low = (asset_kategori or "").strip().lower()
+    target_low = target_clean.lower()
+    if kat_low == target_low:
+        return True
+    if target_low == "genset":
+        return kat_low == "genset" or "genset" in (nama_aset or "").strip().lower()
+    for map_key, allowed in MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES.items():
+        if map_key.lower() == target_low:
+            return kat_low in {c.lower() for c in allowed}
+    return normalize_mock_maintenance_category(asset_kategori, nama_aset).lower() == target_low
+
+
+def _normalize_maintenance_location_key(raw: str) -> str:
+    cleaned = normalize_mock_location(raw)
+    low = cleaned.lower()
+    alias_map = {
+        "kantor blok 12": "Blok 12",
+        "mess blok 12": "Blok 12",
+        "mess (mess blok 12)": "Blok 12",
+        "office 437 (office blok 12)": "Blok 12",
+        "kantor blok 13": "Blok 13",
+        "white house (office blok 13)": "Blok 13",
+        "kantor blok 14": "Blok 14",
+        "head office (blok 14)": "Blok 14",
+        "head office (office blok 14)": "Blok 14",
+        "ruko rinjani": "Ruko Konter",
+        "konter (ruko rinjani)": "Ruko Konter",
+    }
+    return alias_map.get(low, cleaned)
+
+
+def get_mock_maintenance_assets_catalog(
+    kategori: str = "",
+    lokasi: str = "",
+    ruangan: str = "",
+) -> dict[str, Any]:
+    """Ambil katalog aset & jumlah unit nyata langsung dari MOCK_ASSETS (tanpa data terpisah)."""
+    asset_counts: dict[str, int] = {
+        "PC & Server": 0,
+        "UPS": 0,
+        "AC": 0,
+        "Genset": 0,
+        "Jaringan": 0,
+        "CCTV": 0,
+        "Kendaraan": 0,
+        "Fasilitas": 0,
+    }
+    locations_ordered: list[str] = list(MASTER_LOKASI)
+    rooms_by_location: dict[str, list[str]] = {loc: [] for loc in MASTER_LOKASI}
+    all_items: list[dict[str, Any]] = []
+
+    for a in MOCK_ASSETS:
+        aid = str(a.get("id_aset") or "").strip()
+        if not aid:
+            continue
+        nama = str(a.get("nama_aset") or "").strip()
+        kat = str(a.get("kategori") or "").strip()
+        attrs = a.get("attributes") or {}
+        loc_disp = normalize_mock_location(a.get("lokasi"))
+        if loc_disp and loc_disp not in locations_ordered:
+            locations_ordered.append(loc_disp)
+        if loc_disp and loc_disp not in rooms_by_location:
+            rooms_by_location[loc_disp] = []
+
+        ruangan_raw = str(attrs.get("ruangan") or a.get("ruangan") or "").strip()
+        ruangan_clean = "" if ruangan_raw in ("-", "—") else ruangan_raw
+        if loc_disp and ruangan_clean and ruangan_clean not in rooms_by_location[loc_disp]:
+            rooms_by_location[loc_disp].append(ruangan_clean)
+
+        maint_cat = normalize_mock_maintenance_category(kat, nama)
+        asset_counts[maint_cat] = asset_counts.get(maint_cat, 0) + 1
+
+        plat_raw = str(attrs.get("plat_nomor") or attrs.get("nomor_polisi") or "").strip()
+        plat = "" if plat_raw in ("-", "—") else plat_raw
+        merk_raw = str(attrs.get("merk") or a.get("merek") or "").strip()
+        merk = "" if merk_raw in ("-", "—") else merk_raw
+
+        all_items.append(
+            {
+                "id_aset": aid,
+                "nama_aset": nama,
+                "kategori": kat,
+                "maintenance_category": maint_cat,
+                "lokasi": loc_disp,
+                "ruangan": ruangan_clean,
+                "merk": merk,
+                "plat_nomor": plat,
+                "status": str(a.get("status") or "").strip(),
+            }
+        )
+
+    all_items.sort(key=lambda x: x["id_aset"])
+    for loc_key in rooms_by_location:
+        rooms_by_location[loc_key].sort(key=str.lower)
+
+    filtered = list(all_items)
+    kat_clean = (kategori or "").strip()
+    if kat_clean and kat_clean.lower() not in ("semua", "all"):
+        filtered = [
+            it
+            for it in filtered
+            if match_mock_maintenance_category(it["kategori"], kat_clean, it["nama_aset"])
+        ]
+
+    lok_clean = (lokasi or "").strip()
+    if lok_clean and lok_clean.lower() not in ("semua", "all", "semua lokasi"):
+        lok_target = _normalize_maintenance_location_key(lok_clean).lower()
+        filtered = [
+            it
+            for it in filtered
+            if _normalize_maintenance_location_key(it["lokasi"]).lower() == lok_target
+        ]
+
+    rng_clean = (ruangan or "").strip()
+    if rng_clean and rng_clean.lower() not in ("semua", "all", "semua ruangan"):
+        rng_low = rng_clean.lower()
+        filtered = [it for it in filtered if (it["ruangan"] or "").strip().lower() == rng_low]
+
+    return {
+        "items": filtered,
+        "matched_count": len(filtered),
+        "asset_counts": asset_counts,
+        "ac_count": asset_counts.get("AC", 0),
+        "kendaraan_count": asset_counts.get("Kendaraan", 0),
+        "locations": locations_ordered,
+        "rooms_by_location": rooms_by_location,
+    }
+
 
 MOCK_REPAIR_TICKETS: list[dict[str, Any]] = []
 
 _ARTBOARD_13_EXTRA_PLANS: list[dict[str, Any]] = [
-    {
-        "id": "MP-AC-01",
-        "objek_tipe": "kelompok",
-        "objek_asset_id": "",
-        "objek_teks": "AC · Kantor Blok 12 · Ruang Kerja",
-        "kategori_chip": "AC",
-        "lokasi": "Kantor Blok 12",
-        "ruangan": "Ruang Kerja",
-        "jumlah_unit": 3,
-        "unit_list": ["AC 1", "AC 2", "AC 3"],
-        "jenis": "Preventif",
-        "kegiatan": "Cuci AC (cleaning)",
-        "frekuensi": "Tiap 3 bulan",
-        "interval_nilai": 3,
-        "interval_satuan": "bulan",
-        "hitung_dari": "tanggal_selesai",
-        "terakhir_dilakukan": "2026-08-07",
-        "terakhir_hasil": "07 Agu 2026",
-        "jadwal_berikutnya": "2026-11-07",
-        "pelaksana_tipe": "Vendor",
-        "pic": "Teknisi AC",
-        "checklist": [
-            "Cuci indoor",
-            "Cuci outdoor",
-            "Cek freon / tekanan",
-            "Cek saluran pembuangan",
-        ],
-        "catatan": "3 unit",
-    },
-    {
-        "id": "MP-AC-02",
-        "objek_tipe": "kelompok",
-        "objek_asset_id": "",
-        "objek_teks": "AC · Kantor Blok 13 · Ruang Kerja",
-        "kategori_chip": "AC",
-        "lokasi": "Kantor Blok 13",
-        "ruangan": "Ruang Kerja",
-        "jumlah_unit": 4,
-        "unit_list": ["AC 1", "AC 2", "AC 3", "AC 4"],
-        "jenis": "Preventif",
-        "kegiatan": "Cuci AC (cleaning)",
-        "frekuensi": "Tiap 3 bulan",
-        "interval_nilai": 3,
-        "interval_satuan": "bulan",
-        "hitung_dari": "tanggal_selesai",
-        "terakhir_dilakukan": "2026-08-28",
-        "terakhir_hasil": "28 Agu 2026",
-        "jadwal_berikutnya": "2026-11-28",
-        "pelaksana_tipe": "Vendor",
-        "pic": "Teknisi AC",
-        "checklist": [
-            "Cuci indoor",
-            "Cuci outdoor",
-            "Cek freon / tekanan",
-            "Cek saluran pembuangan",
-        ],
-        "catatan": "4 unit",
-    },
-    {
-        "id": "MP-AC-03",
-        "objek_tipe": "kelompok",
-        "objek_asset_id": "",
-        "objek_teks": "AC · Kantor Blok 14 · Ruang Server",
-        "kategori_chip": "AC",
-        "lokasi": "Kantor Blok 14",
-        "ruangan": "Ruang Server",
-        "jumlah_unit": 2,
-        "unit_list": ["AC Server 1", "AC Server 2"],
-        "jenis": "Preventif",
-        "kegiatan": "Cuci AC (cleaning)",
-        "frekuensi": "Tiap 2 bulan",
-        "interval_nilai": 2,
-        "interval_satuan": "bulan",
-        "hitung_dari": "tanggal_selesai",
-        "terakhir_dilakukan": "2026-09-28",
-        "terakhir_hasil": "28 Sep 2026",
-        "jadwal_berikutnya": "2026-11-28",
-        "pelaksana_tipe": "Vendor",
-        "pic": "Teknisi AC",
-        "checklist": [
-            "Cuci indoor",
-            "Cuci outdoor",
-            "Cek freon / tekanan",
-            "Cek saluran pembuangan",
-        ],
-        "catatan": "2 unit",
-    },
     {
         "id": "MP-GNS-01",
         "objek_tipe": "aset",
         "objek_asset_id": "GNS-001",
         "objek_teks": "GNS-001 · Genset Krisbow KRPI80",
         "kategori_chip": "Genset",
-        "lokasi": "Kantor Blok 14",
+        "lokasi": "Blok 14",
         "ruangan": "Power House",
         "jumlah_unit": 1,
         "unit_list": ["GNS-001"],
@@ -529,6 +632,114 @@ MOCK_MAINTENANCE_LOGS: list[dict[str, Any]] = [
 ]
 
 
+def _extract_linked_asset_tags(record: dict[str, Any]) -> set[str]:
+    """Ekstrak seluruh ID aset yang tertaut pada satu plan atau log maintenance."""
+    tags: set[str] = set()
+    for key in ("objek_asset_id", "asset_id", "id_aset"):
+        val = str(record.get(key) or "").strip().upper()
+        if val and val not in ("-", "—"):
+            tags.add(val)
+
+    for list_key in ("unit_list", "asset_ids", "unit_dikerjakan_list"):
+        raw_list = record.get(list_key)
+        if isinstance(raw_list, list):
+            for entry in raw_list:
+                tok = str(entry or "").split("·")[0].strip().upper()
+                if tok and tok not in ("-", "—"):
+                    tags.add(tok)
+
+    raw_units_str = record.get("unit_dikerjakan")
+    if isinstance(raw_units_str, list):
+        for entry in raw_units_str:
+            tok = str(entry or "").split("·")[0].strip().upper()
+            if tok and tok not in ("-", "—"):
+                tags.add(tok)
+    elif isinstance(raw_units_str, str) and raw_units_str.strip():
+        for part in raw_units_str.split(","):
+            tok = part.split("·")[0].strip().upper()
+            if tok and tok not in ("-", "—"):
+                tags.add(tok)
+    return tags
+
+
+def get_mock_asset_maintenance_summary(
+    asset_ids: set[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Hitung Terakhir (selesai terbaru) & Berikutnya (jadwal terbuka terdekat) di mock."""
+    filter_tags = (
+        {t.strip().upper() for t in asset_ids if t and t.strip()}
+        if asset_ids is not None
+        else None
+    )
+    if asset_ids is not None and not filter_tags:
+        return {}
+
+    summary: dict[str, dict[str, Any]] = {}
+
+    def _ensure_entry(tag: str) -> dict[str, Any]:
+        return summary.setdefault(
+            tag,
+            {"last_date": None, "next_date": None, "has_records": True},
+        )
+
+    for plan in MOCK_MAINTENANCE_PLANS:
+        st_low = str(plan.get("status") or "").strip().lower()
+        if st_low == "dibatalkan":
+            continue
+        linked = _extract_linked_asset_tags(plan)
+        if not linked:
+            continue
+        next_dt = (
+            parse_date_flexible(plan.get("jadwal_berikutnya"))
+            if st_low not in ("selesai", "dibatalkan")
+            else None
+        )
+        last_dt = parse_date_flexible(
+            plan.get("tanggal_selesai")
+            or plan.get("terakhir_dilakukan")
+            or plan.get("terakhir_dikerjakan")
+            or plan.get("terakhir_tanggal")
+            or plan.get("tanggal_terakhir")
+            or (plan.get("jadwal_berikutnya") if st_low == "selesai" else None)
+        )
+        for tag in linked:
+            if filter_tags is not None and tag not in filter_tags:
+                continue
+            entry = _ensure_entry(tag)
+            if last_dt is not None and (
+                entry["last_date"] is None or last_dt > entry["last_date"]
+            ):
+                entry["last_date"] = last_dt
+            if next_dt is not None and (
+                entry["next_date"] is None or next_dt < entry["next_date"]
+            ):
+                entry["next_date"] = next_dt
+
+    for log_entry in MOCK_MAINTENANCE_LOGS:
+        st_low = str(log_entry.get("status") or "").strip().lower()
+        if st_low == "dibatalkan":
+            continue
+        linked = _extract_linked_asset_tags(log_entry)
+        if not linked:
+            continue
+        done_dt = parse_date_flexible(
+            log_entry.get("tanggal_selesai")
+            or log_entry.get("dikerjakan_pada")
+            or log_entry.get("tanggal")
+            or log_entry.get("tgl_selesai")
+        )
+        for tag in linked:
+            if filter_tags is not None and tag not in filter_tags:
+                continue
+            entry = _ensure_entry(tag)
+            if done_dt is not None and (
+                entry["last_date"] is None or done_dt > entry["last_date"]
+            ):
+                entry["last_date"] = done_dt
+
+    return summary
+
+
 def _get_asset_name_map() -> dict[str, str]:
     """Peta id_aset ke nama_aset dari MOCK_ASSETS (mendukung alias 3-digit & 4-digit)."""
     name_map: dict[str, str] = {}
@@ -682,10 +893,12 @@ def query_maintenance_logs(
             or search in str(log_entry.get("hasil", "")).lower()
         ]
 
-    asset_id = filters.get("asset_id")
+    asset_id = str(filters.get("asset_id") or "").strip().upper()
     if asset_id:
         filtered = [
-            log_entry for log_entry in filtered if log_entry.get("objek_asset_id") == asset_id
+            log_entry
+            for log_entry in filtered
+            if asset_id in _extract_linked_asset_tags(log_entry)
         ]
 
     start = max(0, (page - 1) * page_size)
@@ -745,6 +958,7 @@ def action_tandai_selesai(
                     "biaya": biaya or 0,
                     "biaya_display": f"Rp {biaya or 0:,}".replace(",", "."),
                     "unit_dikerjakan": ", ".join(done_units),
+                    "unit_dikerjakan_list": list(done_units),
                     "checklist_hasil": checklist_hasil or [],
                     "ada_temuan": ada_temuan,
                     "hasil": eff_hasil,
@@ -765,16 +979,23 @@ def action_tandai_selesai(
                     }
                 )
 
-            # Jika kelompok diselesaikan sebagian, buat jadwal sisa
+            # Jika kelompok diselesaikan sebagian, buat jadwal sisa untuk unit yang belum dikerjakan
             if missed_units:
                 carry_id = f"{plan_id}-SISA"
                 if not any(p["id"] == carry_id for p in MOCK_MAINTENANCE_PLANS):
                     carry_plan = deepcopy(plan)
                     carry_plan["id"] = carry_id
+                    carry_plan["objek_asset_id"] = (
+                        missed_units[0] if len(missed_units) == 1 else ""
+                    )
                     carry_plan["objek_teks"] = f"{objek_disp} ({', '.join(missed_units)})"
                     carry_plan["jumlah_unit"] = len(missed_units)
-                    carry_plan["unit_list"] = missed_units
+                    carry_plan["unit_list"] = list(missed_units)
                     MOCK_MAINTENANCE_PLANS.insert(0, carry_plan)
+                plan["unit_list"] = list(done_units)
+                plan["jumlah_unit"] = len(done_units)
+                if len(done_units) == 1 and not plan.get("objek_asset_id"):
+                    plan["objek_asset_id"] = done_units[0]
 
             plan["terakhir_dilakukan"] = tgl_selesai
             plan["terakhir_hasil"] = eff_hasil
@@ -799,6 +1020,127 @@ def action_tandai_selesai(
     return {}
 
 
+def create_mock_maintenance_plan(
+    *,
+    objek_tipe: str,
+    kategori: str,
+    kegiatan: str,
+    jenis: str,
+    interval_nilai: int,
+    interval_satuan: str,
+    pelaksana_tipe: str,
+    pic: str,
+    asset_id: str = "",
+    lokasi: str = "",
+    ruangan: str = "",
+    terakhir_dilakukan: str = "",
+    jadwal_berikutnya: str = "",
+    checklist: list[str] | None = None,
+) -> dict[str, Any]:
+    """Buat rencana maintenance baru berbasis aset nyata dari menu Aset."""
+    clean_tipe = (objek_tipe or "Satu aset").strip()
+    int_val = max(1, int(interval_nilai or 1))
+    satuan = (interval_satuan or "bulan").strip().lower()
+    last_clean = (terakhir_dilakukan or "").strip()
+
+    if jadwal_berikutnya and jadwal_berikutnya.strip():
+        next_iso = jadwal_berikutnya.strip()
+    elif last_clean:
+        next_dt = add_interval_clamped(last_clean, int_val, satuan)
+        next_iso = next_dt.strftime("%Y-%m-%d")
+    else:
+        next_iso = date.today().strftime("%Y-%m-%d")
+
+    is_single = clean_tipe.lower() in ("satu aset", "aset")
+    if is_single:
+        clean_aid = (asset_id or "").split("·")[0].strip().upper()
+        matched_asset = next(
+            (a for a in MOCK_ASSETS if str(a.get("id_aset", "")).strip().upper() == clean_aid),
+            None,
+        )
+        if matched_asset is None:
+            raise ValueError(f"Aset '{clean_aid or asset_id}' tidak ditemukan di menu Aset.")
+        aid_final = str(matched_asset["id_aset"])
+        nama_final = str(matched_asset.get("nama_aset") or aid_final)
+        kat_chip = normalize_mock_maintenance_category(
+            str(matched_asset.get("kategori") or kategori),
+            nama_final,
+        )
+        loc_final = normalize_mock_location(matched_asset.get("lokasi"))
+        rng_final = str((matched_asset.get("attributes") or {}).get("ruangan") or "").strip()
+        unit_list = [aid_final]
+        obj_teks = f"{aid_final} · {nama_final}"
+        plan_obj_tipe = "aset"
+        catatan_val = ""
+    else:
+        kat_filter = "" if clean_tipe.lower() == "lokasi" else kategori
+        cat = get_mock_maintenance_assets_catalog(
+            kategori=kat_filter,
+            lokasi=lokasi,
+            ruangan=ruangan,
+        )
+        matched_items = list(cat["items"])
+        if not matched_items:
+            raise ValueError(
+                "Tidak ada aset yang cocok di menu Aset untuk kriteria kategori/lokasi/ruangan ini."
+            )
+        unit_list = [str(it["id_aset"]) for it in matched_items]
+        if len(unit_list) == 1:
+            it0 = matched_items[0]
+            aid_final = str(it0["id_aset"])
+            obj_teks = f"{aid_final} · {it0['nama_aset']}"
+            kat_chip = str(it0["maintenance_category"])
+            loc_final = str(it0["lokasi"])
+            rng_final = str(it0["ruangan"])
+            plan_obj_tipe = "aset"
+            catatan_val = ""
+        else:
+            aid_final = ""
+            loc_part = lokasi if lokasi and lokasi.lower() != "semua lokasi" else "Semua lokasi"
+            rng_part = ruangan if ruangan and ruangan.lower() != "semua ruangan" else ""
+            title_parts = [p for p in (kategori or "Aset", loc_part, rng_part) if p]
+            obj_teks = " · ".join(title_parts)
+            kat_chip = normalize_mock_maintenance_category(kategori)
+            loc_final = loc_part
+            rng_final = rng_part
+            plan_obj_tipe = "kelompok"
+            catatan_val = f"{len(unit_list)} unit"
+
+    new_num = len(MOCK_MAINTENANCE_PLANS) + 1
+    new_id = f"MP-{new_num:03d}"
+    existing_ids = {str(p.get("id", "")) for p in MOCK_MAINTENANCE_PLANS}
+    while new_id in existing_ids:
+        new_num += 1
+        new_id = f"MP-{new_num:03d}"
+
+    record: dict[str, Any] = {
+        "id": new_id,
+        "objek_tipe": plan_obj_tipe,
+        "objek_asset_id": aid_final,
+        "objek_teks": obj_teks,
+        "kategori_chip": kat_chip,
+        "lokasi": loc_final,
+        "ruangan": rng_final,
+        "jumlah_unit": len(unit_list),
+        "unit_list": unit_list,
+        "jenis": jenis or "Preventif",
+        "kegiatan": kegiatan.strip() or f"Maintenance {kat_chip}",
+        "frekuensi": f"Tiap {int_val} {satuan}",
+        "interval_nilai": int_val,
+        "interval_satuan": satuan,
+        "hitung_dari": "tanggal_selesai",
+        "terakhir_dilakukan": last_clean,
+        "terakhir_hasil": format_date_short_id(last_clean) if last_clean else "",
+        "jadwal_berikutnya": next_iso,
+        "pelaksana_tipe": pelaksana_tipe or "Internal",
+        "pic": pic or "Ridho",
+        "checklist": list(checklist or ["Cek kondisi fisik", "Uji operasional"]),
+        "catatan": catatan_val,
+    }
+    MOCK_MAINTENANCE_PLANS.insert(0, record)
+    return deepcopy(record)
+
+
 def action_buat_jadwal_massal(
     kategori: str,
     kegiatan: str,
@@ -807,14 +1149,29 @@ def action_buat_jadwal_massal(
     tgl_mulai: str,
     pic: str,
 ) -> None:
-    """Buat jadwal maintenance secara massal untuk seluruh aset pada kategori tertentu."""
+    """Buat jadwal maintenance secara massal untuk seluruh aset nyata pada kategori tertentu."""
     for asset in MOCK_ASSETS:
-        if asset.get("kategori") == kategori or kategori == "Semua":
+        if match_mock_maintenance_category(
+            str(asset.get("kategori") or ""),
+            kategori,
+            str(asset.get("nama_aset") or ""),
+        ):
+            aid = str(asset.get("id_aset", ""))
+            nama = str(asset.get("nama_aset", ""))
             MOCK_MAINTENANCE_PLANS.append(
                 {
                     "id": f"MP-{len(MOCK_MAINTENANCE_PLANS) + 1:03d}",
-                    "objek_asset_id": asset.get("id_aset", ""),
-                    "objek_teks": "",
+                    "objek_tipe": "aset",
+                    "objek_asset_id": aid,
+                    "objek_teks": f"{aid} · {nama}" if nama else aid,
+                    "kategori_chip": normalize_mock_maintenance_category(
+                        str(asset.get("kategori") or ""),
+                        nama,
+                    ),
+                    "lokasi": normalize_mock_location(asset.get("lokasi")),
+                    "ruangan": str((asset.get("attributes") or {}).get("ruangan") or "").strip(),
+                    "jumlah_unit": 1,
+                    "unit_list": [aid],
                     "kegiatan": kegiatan,
                     "jenis": jenis,
                     "frekuensi": frekuensi,
@@ -828,6 +1185,7 @@ def action_buat_jadwal_massal(
 
 
 __all__ = [
+    "MAINTENANCE_CATEGORY_TO_ASSET_CATEGORIES",
     "MAINTENANCE_TEMPLATES",
     "MASTER_ROOMS_BY_LOCATION",
     "MOCK_MAINTENANCE_LOGS",
@@ -836,7 +1194,12 @@ __all__ = [
     "action_buat_jadwal_massal",
     "action_tandai_selesai",
     "calculate_plan_status",
+    "create_mock_maintenance_plan",
     "format_date_short_id",
+    "get_mock_asset_maintenance_summary",
+    "get_mock_maintenance_assets_catalog",
+    "match_mock_maintenance_category",
+    "normalize_mock_maintenance_category",
     "query_maintenance_logs",
     "query_maintenance_plans",
 ]

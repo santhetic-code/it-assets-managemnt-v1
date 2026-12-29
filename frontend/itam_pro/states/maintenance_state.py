@@ -5,23 +5,138 @@ Dioptimalkan untuk alur Rencana, Jadwal, Riwayat, Kalender, dan Impor CSV AC.
 
 import csv
 import io
+import re
 from datetime import date
 from typing import Any
 
 import reflex as rx
 
+from itam_pro.config import USE_MOCK
 from itam_pro.services.api_client import api_client
 from itam_pro.services.mock.maintenance_mock import (
     MAINTENANCE_TEMPLATES,
-    MASTER_ROOMS_BY_LOCATION,
-    MOCK_MAINTENANCE_PLANS,
+    action_tandai_selesai,
+    create_mock_maintenance_plan,
     format_date_short_id,
+    get_mock_maintenance_assets_catalog,
+    match_mock_maintenance_category,
+    normalize_mock_maintenance_category,
 )
+from itam_pro.services.mock.master_data import MASTER_LOKASI
+from itam_pro.services.mock.seed import normalize_mock_location
 from itam_pro.services.recurrence import add_interval_clamped, parse_date_flexible
 from itam_pro.services.router_utils import get_current_params
 from itam_pro.services.validators import format_tanggal
 
 VALID_TABS = ("daftar", "kalender", "riwayat", "rencana")
+
+_DEFAULT_ASSET_COUNTS: dict[str, int] = {
+    "PC & Server": 0,
+    "UPS": 0,
+    "AC": 0,
+    "Genset": 0,
+    "Jaringan": 0,
+    "CCTV": 0,
+    "Kendaraan": 0,
+    "Fasilitas": 0,
+}
+
+_CYCLE_TO_INTERVAL: dict[str, tuple[int, str]] = {
+    "harian": (1, "hari"),
+    "mingguan": (1, "minggu"),
+    "bulanan": (1, "bulan"),
+    "triwulan": (3, "bulan"),
+    "semester": (6, "bulan"),
+    "tahunan": (1, "tahun"),
+}
+
+
+def _parse_interval_from_plan(plan: dict[str, Any]) -> tuple[int, str]:
+    """Ekstrak (interval_nilai, interval_satuan) dari field plan mock maupun API."""
+    if plan.get("interval_nilai") and plan.get("interval_satuan"):
+        try:
+            return max(1, int(plan["interval_nilai"])), str(plan["interval_satuan"]).strip().lower()
+        except (TypeError, ValueError):
+            pass
+    raw_freq = str(plan.get("frekuensi") or plan.get("siklus") or "").strip().lower()
+    if raw_freq in _CYCLE_TO_INTERVAL:
+        return _CYCLE_TO_INTERVAL[raw_freq]
+    m = re.search(r"(\d+)\s*(hari|minggu|bulan|tahun)", raw_freq)
+    if m:
+        return max(1, int(m.group(1))), m.group(2)
+    return 3, "bulan"
+
+
+def _normalize_loc_key(raw: str) -> str:
+    cleaned = normalize_mock_location(raw)
+    alias_map = {
+        "kantor blok 12": "Blok 12",
+        "mess blok 12": "Blok 12",
+        "mess (mess blok 12)": "Blok 12",
+        "office 437 (office blok 12)": "Blok 12",
+        "kantor blok 13": "Blok 13",
+        "white house (office blok 13)": "Blok 13",
+        "kantor blok 14": "Blok 14",
+        "head office (blok 14)": "Blok 14",
+        "head office (office blok 14)": "Blok 14",
+        "ruko rinjani": "Ruko Konter",
+        "konter (ruko rinjani)": "Ruko Konter",
+    }
+    return alias_map.get(cleaned.lower(), cleaned)
+
+
+def _build_catalog_from_asset_list(assets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Bangun katalog aset Maintenance dari daftar aset mentah (fallback mode API)."""
+    counts = dict(_DEFAULT_ASSET_COUNTS)
+    locs: list[str] = list(MASTER_LOKASI)
+    rooms_by_loc: dict[str, list[str]] = {loc: [] for loc in MASTER_LOKASI}
+    items: list[dict[str, Any]] = []
+
+    for a in assets:
+        aid = str(a.get("id_aset") or "").strip()
+        if not aid:
+            continue
+        nama = str(a.get("nama_aset") or "").strip()
+        kat = str(a.get("kategori") or "").strip()
+        attrs = a.get("attributes") or {}
+        loc = normalize_mock_location(a.get("lokasi"))
+        if loc and loc not in locs:
+            locs.append(loc)
+        if loc and loc not in rooms_by_loc:
+            rooms_by_loc[loc] = []
+        rng_raw = str(
+            a.get("ruangan") or attrs.get("ruangan") or a.get("detail_lokasi") or ""
+        ).strip()
+        rng = "" if rng_raw in ("-", "—") else rng_raw
+        if loc and rng and rng not in rooms_by_loc[loc]:
+            rooms_by_loc[loc].append(rng)
+        m_cat = normalize_mock_maintenance_category(kat, nama)
+        counts[m_cat] = counts.get(m_cat, 0) + 1
+        items.append(
+            {
+                "id_aset": aid,
+                "nama_aset": nama,
+                "kategori": kat,
+                "maintenance_category": m_cat,
+                "lokasi": loc,
+                "ruangan": rng,
+                "merk": str(a.get("merk") or attrs.get("merk") or "").strip(),
+                "plat_nomor": str(a.get("plat_nomor") or attrs.get("plat_nomor") or "").strip(),
+                "status": str(a.get("status") or "").strip(),
+            }
+        )
+
+    for loc_key in rooms_by_loc:
+        rooms_by_loc[loc_key].sort(key=str.lower)
+
+    return {
+        "items": items,
+        "asset_counts": counts,
+        "ac_count": counts.get("AC", 0),
+        "kendaraan_count": counts.get("Kendaraan", 0),
+        "locations": locs,
+        "rooms_by_location": rooms_by_loc,
+    }
 
 
 def _normalize_plan_item(raw: dict[str, Any]) -> dict[str, Any]:
@@ -30,10 +145,7 @@ def _normalize_plan_item(raw: dict[str, Any]) -> dict[str, Any]:
     aid = str(row.get("objek_asset_id") or row.get("id_aset") or "").strip().upper()
     kat_raw = str(row.get("kategori_chip") or row.get("kategori") or "").strip()
     teks = str(
-        row.get("objek_display")
-        or row.get("objek_teks")
-        or row.get("nama_aset")
-        or ""
+        row.get("objek_display") or row.get("objek_teks") or row.get("nama_aset") or ""
     ).upper()
 
     if kat_raw in ("PC", "Server", "Laptop", "PC & Server") or aid.startswith(
@@ -46,9 +158,7 @@ def _normalize_plan_item(raw: dict[str, Any]) -> dict[str, Any]:
         kat_chip = "AC"
     elif kat_raw == "Genset" or aid.startswith("GNS-") or "GENSET" in teks:
         kat_chip = "Genset"
-    elif kat_raw in ("Jaringan", "Router", "Router/Switch") or aid.startswith(
-        ("RTR-", "NET-")
-    ):
+    elif kat_raw in ("Jaringan", "Router", "Router/Switch") or aid.startswith(("RTR-", "NET-")):
         kat_chip = "Jaringan"
     elif kat_raw in ("Kendaraan", "Mobil", "Motor") or aid.startswith("KND-"):
         kat_chip = "Kendaraan"
@@ -59,10 +169,20 @@ def _normalize_plan_item(raw: dict[str, Any]) -> dict[str, Any]:
             else "Fasilitas"
         )
 
+    row["id"] = str(row.get("id") or row.get("kode_maintenance") or "")
+    if not row.get("kode_maintenance"):
+        row["kode_maintenance"] = row["id"]
+    if aid and not row.get("objek_asset_id"):
+        row["objek_asset_id"] = aid
     row["kategori_chip"] = kat_chip
     row["objek_tipe"] = row.get("objek_tipe") or (
         "kelompok" if int(row.get("jumlah_unit") or 1) > 1 else "aset"
     )
+    if not row.get("unit_list"):
+        row["unit_list"] = [aid] if aid else []
+    int_val, int_sat = _parse_interval_from_plan(row)
+    row["interval_nilai"] = int_val
+    row["interval_satuan"] = int_sat
 
     if not row.get("sub_label"):
         if row["objek_tipe"] == "kelompok":
@@ -77,9 +197,7 @@ def _normalize_plan_item(raw: dict[str, Any]) -> dict[str, Any]:
         else:
             row["objek_display"] = teks_raw or aid or "—"
 
-    jadwal_iso = str(
-        row.get("jadwal_berikutnya") or row.get("tanggal_jadwal") or ""
-    ).strip()
+    jadwal_iso = str(row.get("jadwal_berikutnya") or row.get("tanggal_jadwal") or "").strip()
     row["jadwal_berikutnya"] = jadwal_iso
     row["jadwal_display"] = format_tanggal(jadwal_iso)
 
@@ -141,21 +259,27 @@ class MaintenanceState(rx.State):
     _skip_next_load_fetch: bool = False
 
     summary: dict[str, int] = {
-        "terlambat": 4,
+        "terlambat": 0,
         "segera": 0,
-        "aktif": 10,
+        "aktif": 0,
         "tindak_lanjut": 0,
     }
     chip_counts: dict[str, int] = {
-        "Semua": 10,
-        "PC & Server": 2,
-        "UPS": 1,
-        "AC": 5,
-        "Genset": 2,
+        "Semua": 0,
+        "PC & Server": 0,
+        "UPS": 0,
+        "AC": 0,
+        "Genset": 0,
         "Jaringan": 0,
         "Fasilitas": 0,
         "Kendaraan": 0,
     }
+
+    # Katalog aset nyata yang diambil langsung dari menu Aset (tanpa data AC/Kendaraan terpisah)
+    catalog_assets: list[dict[str, Any]] = []
+    catalog_asset_counts: dict[str, int] = dict(_DEFAULT_ASSET_COUNTS)
+    catalog_locations: list[str] = list(MASTER_LOKASI)
+    catalog_rooms_by_location: dict[str, list[str]] = {}
 
     # Filter Bar
     search_query: str = ""
@@ -168,19 +292,20 @@ class MaintenanceState(rx.State):
 
     # --- Modal 1: Buat Rencana Maintenance (Artboard 14 Kiri) ---
     is_massal_open: bool = False
+    plan_error: str = ""
     plan_template: str = "AC"
     plan_objek_tipe: str = "Kelompok aset"  # "Satu aset" | "Kelompok aset" | "Lokasi"
-    plan_asset_id: str = "UPS-001"
+    plan_asset_id: str = ""
     massal_kategori: str = "AC"
-    plan_lokasi: str = "Kantor Blok 12"
-    plan_ruangan: str = "Ruang Kerja"
-    plan_detected_units: int = 3
+    plan_lokasi: str = "Semua lokasi"
+    plan_ruangan: str = "Semua ruangan"
+    plan_detected_units: int = 0
     massal_kegiatan: str = "Cuci AC (cleaning)"
     massal_jenis: str = "Preventif"
     plan_interval_nilai: str = "3"
     plan_interval_satuan: str = "bulan"
     massal_frekuensi: str = "3 bulan"
-    massal_tgl_mulai: str = "2026-08-07"
+    massal_tgl_mulai: str = ""
     plan_use_meter: bool = False
     plan_meter_interval: str = "250"
     plan_pelaksana_tipe: str = "Vendor"
@@ -189,12 +314,13 @@ class MaintenanceState(rx.State):
 
     # --- Modal 2: Tandai Selesai (Artboard 14 Kanan) ---
     is_selesai_open: bool = False
+    selesai_error: str = ""
     selesai_plan_id: str = ""
     selesai_plan_title: str = ""
     selesai_is_group: bool = False
-    selesai_all_units: list[str] = ["AC 1", "AC 2", "AC 3"]
-    selesai_checked_units: list[str] = ["AC 1", "AC 2", "AC 3"]
-    selesai_tgl: str = "2026-11-10"
+    selesai_all_units: list[str] = []
+    selesai_checked_units: list[str] = []
+    selesai_tgl: str = ""
     selesai_pelaksana_tipe: str = "Vendor"
     selesai_pic: str = "Teknisi AC"
     selesai_biaya: str = ""
@@ -257,11 +383,7 @@ class MaintenanceState(rx.State):
     def pic_options(self) -> list[str]:
         base = ["Ridho", "Surya", "Teknisi AC"]
         extras = sorted(
-            {
-                str(p.get("pic") or "").strip()
-                for p in self.plans
-                if str(p.get("pic") or "").strip()
-            }
+            {str(p.get("pic") or "").strip() for p in self.plans if str(p.get("pic") or "").strip()}
         )
         merged = list(base)
         for item in extras:
@@ -321,10 +443,50 @@ class MaintenanceState(rx.State):
         return f"{len(self.filtered_plans)} jadwal"
 
     @rx.var(cache=True)
+    def ac_unit_count(self) -> int:
+        """Jumlah unit AC nyata di Maintenance — selalu sama dengan menu AC."""
+        return self.catalog_asset_counts.get("AC", 0)
+
+    @rx.var(cache=True)
+    def kendaraan_unit_count(self) -> int:
+        """Jumlah unit Kendaraan nyata di Maintenance — selalu sama dengan menu Kendaraan."""
+        return self.catalog_asset_counts.get("Kendaraan", 0)
+
+    @rx.var(cache=True)
+    def location_options_for_plan(self) -> list[str]:
+        locs = list(self.catalog_locations) or list(MASTER_LOKASI)
+        return ["Semua lokasi", *locs]
+
+    @rx.var(cache=True)
     def room_options_for_plan(self) -> list[str]:
-        return MASTER_ROOMS_BY_LOCATION.get(
-            self.plan_lokasi, ["Ruang Kerja", "Ruang Server", "Lobby"]
-        )
+        if not self.plan_lokasi or self.plan_lokasi == "Semua lokasi":
+            all_rooms = sorted(
+                {
+                    r
+                    for r_list in (self.catalog_rooms_by_location or {}).values()
+                    for r in r_list
+                    if r
+                },
+                key=str.lower,
+            )
+            return ["Semua ruangan", *all_rooms]
+        rooms = list((self.catalog_rooms_by_location or {}).get(self.plan_lokasi, []))
+        return ["Semua ruangan", *rooms]
+
+    @rx.var(cache=True)
+    def asset_options_for_plan(self) -> list[str]:
+        """Daftar pilihan aset nyata dari menu Aset sesuai kategori rencana."""
+        matched: list[str] = []
+        for it in self.catalog_assets:
+            if match_mock_maintenance_category(
+                str(it.get("kategori") or ""),
+                self.massal_kategori,
+                str(it.get("nama_aset") or ""),
+            ):
+                aid = str(it.get("id_aset") or "")
+                nama = str(it.get("nama_aset") or "")
+                matched.append(f"{aid} · {nama}" if nama else aid)
+        return matched
 
     @rx.var(cache=True)
     def preview_next_due_plan_modal(self) -> str:
@@ -382,11 +544,87 @@ class MaintenanceState(rx.State):
         self.active_tab = tab
         await self._fetch_current_tab()
 
+    def _filter_catalog_assets_for_plan(
+        self,
+        *,
+        kategori: str | None = None,
+        lokasi: str | None = None,
+        ruangan: str | None = None,
+        objek_tipe: str | None = None,
+    ) -> list[dict[str, Any]]:
+        kat = self.massal_kategori if kategori is None else kategori
+        lok = self.plan_lokasi if lokasi is None else lokasi
+        rng = self.plan_ruangan if ruangan is None else ruangan
+        tipe = self.plan_objek_tipe if objek_tipe is None else objek_tipe
+
+        items = list(self.catalog_assets)
+        if tipe != "Lokasi" and kat and kat.strip().lower() not in ("semua", "all"):
+            items = [
+                it
+                for it in items
+                if match_mock_maintenance_category(
+                    str(it.get("kategori") or ""),
+                    kat,
+                    str(it.get("nama_aset") or ""),
+                )
+            ]
+        if lok and lok.strip().lower() not in ("semua", "all", "semua lokasi"):
+            lok_target = _normalize_loc_key(lok).lower()
+            items = [
+                it
+                for it in items
+                if _normalize_loc_key(str(it.get("lokasi") or "")).lower() == lok_target
+            ]
+        if rng and rng.strip().lower() not in ("semua", "all", "semua ruangan"):
+            rng_low = rng.strip().lower()
+            items = [it for it in items if str(it.get("ruangan") or "").strip().lower() == rng_low]
+        return items
+
+    def _recalculate_detected_units(self) -> None:
+        if self.plan_objek_tipe == "Satu aset":
+            opts = self._filter_catalog_assets_for_plan(
+                lokasi="Semua lokasi",
+                ruangan="Semua ruangan",
+                objek_tipe="Kelompok aset",
+            )
+            valid_ids = {str(it.get("id_aset") or "").upper() for it in opts}
+            cur_id = (self.plan_asset_id or "").split("·")[0].strip().upper()
+            if cur_id not in valid_ids:
+                if opts:
+                    it0 = opts[0]
+                    self.plan_asset_id = f"{it0['id_aset']} · {it0['nama_aset']}"
+                else:
+                    self.plan_asset_id = ""
+            self.plan_detected_units = 1 if self.plan_asset_id else 0
+            return
+
+        matched = self._filter_catalog_assets_for_plan()
+        self.plan_detected_units = len(matched)
+
+    async def _refresh_assets_catalog(self) -> None:
+        if USE_MOCK:
+            cat = get_mock_maintenance_assets_catalog()
+        else:
+            fetcher = getattr(api_client, "get_maintenance_assets_catalog", None)
+            if callable(fetcher):
+                cat = await fetcher()
+            else:
+                res_assets = await api_client.get_assets(filters={}, page=1, page_size=500)
+                cat = _build_catalog_from_asset_list(list(res_assets.get("items") or []))
+
+        self.catalog_assets = list(cat.get("items") or [])
+        self.catalog_asset_counts = {
+            **_DEFAULT_ASSET_COUNTS,
+            **(cat.get("asset_counts") or {}),
+        }
+        self.catalog_locations = list(cat.get("locations") or MASTER_LOKASI)
+        self.catalog_rooms_by_location = dict(cat.get("rooms_by_location") or {})
+        self._recalculate_detected_units()
+
     async def _fetch_current_tab(self) -> None:
-        res = await api_client.get_maintenance_plans(
-            {"search": self.search_query}, page_size=50
-        )
-        raw_items = res.get("items", [])
+        await self._refresh_assets_catalog()
+        res = await api_client.get_maintenance_plans({"search": self.search_query}, page_size=50)
+        raw_items = [it for it in (res.get("items") or []) if not bool(it.get("is_history", False))]
         items = [_normalize_plan_item(it) for it in raw_items]
         self.plans = items
 
@@ -495,16 +733,23 @@ class MaintenanceState(rx.State):
     # --- HANDLERS MODAL 1: BUAT RENCANA MAINTENANCE (ARTBOARD 14 KIRI) ---
 
     @rx.event
-    def open_massal(self) -> None:
+    async def open_massal(self) -> None:
+        self.plan_error = ""
+        self.plan_lokasi = "Semua lokasi"
+        self.plan_ruangan = "Semua ruangan"
+        self.massal_tgl_mulai = ""
+        await self._refresh_assets_catalog()
         self.select_plan_template("AC")
         self.is_massal_open = True
 
     @rx.event
     def close_massal(self) -> None:
+        self.plan_error = ""
         self.is_massal_open = False
 
     @rx.event
     def select_plan_template(self, tpl_name: str) -> None:
+        self.plan_error = ""
         self.plan_template = tpl_name
         tpl = MAINTENANCE_TEMPLATES.get(tpl_name, MAINTENANCE_TEMPLATES["AC"])
         self.massal_kategori = str(tpl.get("kategori", "AC"))
@@ -521,25 +766,38 @@ class MaintenanceState(rx.State):
         self.plan_use_meter = bool(tpl.get("interval_pemakaian"))
         if tpl.get("interval_pemakaian"):
             self.plan_meter_interval = str(tpl["interval_pemakaian"])
+        self._recalculate_detected_units()
 
     @rx.event
     def set_plan_objek_tipe(self, val: str) -> None:
+        self.plan_error = ""
         self.plan_objek_tipe = val
+        self._recalculate_detected_units()
+
+    @rx.event
+    def set_plan_asset_id(self, val: str) -> None:
+        self.plan_error = ""
+        self.plan_asset_id = val
+        self._recalculate_detected_units()
 
     @rx.event
     def set_massal_kategori(self, val: str) -> None:
+        self.plan_error = ""
         self.massal_kategori = val
+        self._recalculate_detected_units()
 
     @rx.event
     def set_plan_lokasi(self, val: str) -> None:
+        self.plan_error = ""
         self.plan_lokasi = val
-        rooms = MASTER_ROOMS_BY_LOCATION.get(val, ["Ruang Kerja"])
-        self.plan_ruangan = rooms[0]
-        self.plan_detected_units = 4 if "13" in val else (2 if "14" in val else 3)
+        self.plan_ruangan = "Semua ruangan"
+        self._recalculate_detected_units()
 
     @rx.event
     def set_plan_ruangan(self, val: str) -> None:
+        self.plan_error = ""
         self.plan_ruangan = val
+        self._recalculate_detected_units()
 
     @rx.event
     def set_massal_kegiatan(self, val: str) -> None:
@@ -593,57 +851,96 @@ class MaintenanceState(rx.State):
 
     @rx.event
     async def submit_massal(self) -> rx.event.EventSpec:
-        int_val = int(self.plan_interval_nilai or "3")
-        next_dt = add_interval_clamped(
-            self.massal_tgl_mulai or date.today().isoformat(),
-            int_val,
-            self.plan_interval_satuan,
+        self.plan_error = ""
+        try:
+            int_val = max(1, int(self.plan_interval_nilai or "3"))
+        except ValueError:
+            int_val = 3
+
+        last_done_clean = (self.massal_tgl_mulai or "").strip()
+        next_dt = (
+            add_interval_clamped(last_done_clean, int_val, self.plan_interval_satuan)
+            if last_done_clean
+            else date.today()
         )
-        new_id = f"MP-{len(MOCK_MAINTENANCE_PLANS) + 1:03d}"
-        is_grp = self.plan_objek_tipe == "Kelompok aset"
-        obj_teks = (
-            f"{self.massal_kategori} · {self.plan_lokasi} · {self.plan_ruangan}"
-            if is_grp
-            else f"{self.plan_lokasi} · {self.plan_ruangan}"
-        )
+        next_iso = next_dt.strftime("%Y-%m-%d")
         tpl = MAINTENANCE_TEMPLATES.get(self.plan_template, {})
-        MOCK_MAINTENANCE_PLANS.insert(
-            0,
-            {
-                "id": new_id,
-                "objek_tipe": "kelompok" if is_grp else "aset",
-                "objek_asset_id": "" if is_grp else self.plan_asset_id,
-                "objek_teks": obj_teks,
-                "kategori_chip": (
-                    self.massal_kategori
-                    if self.massal_kategori != "PC"
-                    else "PC & Server"
-                ),
-                "lokasi": self.plan_lokasi,
-                "ruangan": self.plan_ruangan,
-                "jumlah_unit": self.plan_detected_units if is_grp else 1,
-                "unit_list": (
-                    [f"{self.massal_kategori} {i + 1}" for i in range(self.plan_detected_units)]
-                    if is_grp
-                    else [self.plan_asset_id]
-                ),
-                "jenis": self.massal_jenis,
-                "kegiatan": self.massal_kegiatan,
-                "frekuensi": f"Tiap {int_val} {self.plan_interval_satuan}",
-                "interval_nilai": int_val,
-                "interval_satuan": self.plan_interval_satuan,
-                "hitung_dari": "tanggal_selesai",
-                "terakhir_dilakukan": self.massal_tgl_mulai,
-                "terakhir_hasil": format_date_short_id(self.massal_tgl_mulai),
-                "jadwal_berikutnya": next_dt.strftime("%Y-%m-%d"),
-                "pelaksana_tipe": self.plan_pelaksana_tipe,
-                "pic": self.massal_pic,
-                "checklist": list(
-                    tpl.get("checklist") or ["Cek kondisi fisik", "Uji operasional"]
-                ),
-                "catatan": f"{self.plan_detected_units} unit",
-            },
-        )
+        checklist = list(tpl.get("checklist") or ["Cek kondisi fisik", "Uji operasional"])
+
+        if self.plan_objek_tipe == "Satu aset":
+            clean_aid = (self.plan_asset_id or "").split("·")[0].strip().upper()
+            if not clean_aid:
+                self.plan_error = (
+                    f"Belum ada aset {self.massal_kategori} yang dipilih dari menu Aset."
+                )
+                return rx.toast.error(self.plan_error)
+            target_ids = [clean_aid]
+        else:
+            matched_assets = self._filter_catalog_assets_for_plan()
+            target_ids = [str(it["id_aset"]) for it in matched_assets if it.get("id_aset")]
+            if not target_ids:
+                self.plan_error = (
+                    f"Tidak ada unit {self.massal_kategori} di menu Aset yang cocok dengan "
+                    "lokasi/ruangan ini."
+                )
+                return rx.toast.error(self.plan_error)
+
+        try:
+            if USE_MOCK:
+                create_mock_maintenance_plan(
+                    objek_tipe=self.plan_objek_tipe,
+                    kategori=self.massal_kategori,
+                    kegiatan=self.massal_kegiatan,
+                    jenis=self.massal_jenis,
+                    interval_nilai=int_val,
+                    interval_satuan=self.plan_interval_satuan,
+                    pelaksana_tipe=self.plan_pelaksana_tipe,
+                    pic=self.massal_pic,
+                    asset_id=target_ids[0] if self.plan_objek_tipe == "Satu aset" else "",
+                    lokasi=self.plan_lokasi,
+                    ruangan=self.plan_ruangan,
+                    terakhir_dilakukan=last_done_clean,
+                    jadwal_berikutnya=next_iso,
+                    checklist=checklist,
+                )
+            else:
+                if last_done_clean:
+                    for aid in target_ids:
+                        await api_client.create_maintenance_plan(
+                            {
+                                "id_aset": aid,
+                                "jenis_maintenance": self.massal_jenis,
+                                "judul": self.massal_kegiatan,
+                                "deskripsi": self.massal_kegiatan,
+                                "teknisi": self.massal_pic,
+                                "vendor_servis": (
+                                    self.massal_pic if self.plan_pelaksana_tipe == "Vendor" else ""
+                                ),
+                                "tanggal_jadwal": last_done_clean,
+                                "tanggal_selesai": last_done_clean,
+                                "status": "Selesai",
+                                "is_recurring": False,
+                                "siklus": "Sekali",
+                            }
+                        )
+                await api_client.create_bulk_maintenance(
+                    {
+                        "id_assets": target_ids,
+                        "jenis_maintenance": self.massal_jenis,
+                        "judul": self.massal_kegiatan,
+                        "deskripsi": self.massal_kegiatan,
+                        "teknisi": self.massal_pic,
+                        "tanggal_jadwal": next_iso,
+                        "is_recurring": True,
+                        "interval_nilai": int_val,
+                        "interval_satuan": self.plan_interval_satuan,
+                        "siklus": f"{int_val} {self.plan_interval_satuan}",
+                    }
+                )
+        except Exception as exc:
+            self.plan_error = str(exc) or "Gagal menyimpan rencana maintenance."
+            return rx.toast.error(self.plan_error)
+
         self.is_massal_open = False
         await self._fetch_current_tab()
         return rx.toast("Rencana maintenance berhasil disimpan & dijadwalkan.")
@@ -652,18 +949,15 @@ class MaintenanceState(rx.State):
 
     @rx.event
     def open_tandai_selesai(self, plan: dict[str, Any]) -> None:
-        self.selesai_plan_id = str(plan.get("id", ""))
-        self.selesai_plan_title = (
-            f"{plan.get('kegiatan', '')} · {plan.get('objek_display', '')}"
+        self.selesai_error = ""
+        self.selesai_plan_id = str(
+            plan.get("kode_maintenance") or plan.get("id_maintenance") or plan.get("id") or ""
         )
-        u_list = list(plan.get("unit_list") or [])
+        self.selesai_plan_title = f"{plan.get('kegiatan', '')} · {plan.get('objek_display', '')}"
+        u_list = [str(u) for u in (plan.get("unit_list") or []) if str(u).strip()]
         if not u_list:
-            jml = int(plan.get("jumlah_unit") or 1)
-            u_list = (
-                [f"AC {i + 1}" for i in range(jml)]
-                if jml > 1
-                else [str(plan.get("objek_display", "Unit 1"))]
-            )
+            aid = str(plan.get("objek_asset_id") or plan.get("id_aset") or "").strip()
+            u_list = [aid] if aid else [str(plan.get("objek_display") or "Unit 1")]
         self.selesai_is_group = len(u_list) > 1 or plan.get("objek_tipe") == "kelompok"
         self.selesai_all_units = u_list
         self.selesai_checked_units = list(u_list)
@@ -685,8 +979,9 @@ class MaintenanceState(rx.State):
         self.selesai_hasil = "Normal"
         self.selesai_catatan = ""
         self.selesai_ada_temuan = False
-        self.selesai_interval_nilai = int(plan.get("interval_nilai") or 3)
-        self.selesai_interval_satuan = str(plan.get("interval_satuan") or "bulan")
+        int_val, int_sat = _parse_interval_from_plan(plan)
+        self.selesai_interval_nilai = int_val
+        self.selesai_interval_satuan = int_sat
         self.is_selesai_open = True
 
     @rx.event
@@ -696,18 +991,14 @@ class MaintenanceState(rx.State):
     @rx.event
     def toggle_selesai_unit(self, unit_name: str, _checked: Any = None) -> None:
         if unit_name in self.selesai_checked_units:
-            self.selesai_checked_units = [
-                u for u in self.selesai_checked_units if u != unit_name
-            ]
+            self.selesai_checked_units = [u for u in self.selesai_checked_units if u != unit_name]
         else:
             self.selesai_checked_units = [*self.selesai_checked_units, unit_name]
 
     @rx.event
     def toggle_selesai_checklist(self, item_label: str, _checked: Any = None) -> None:
         if item_label in self.selesai_checked_items:
-            self.selesai_checked_items = [
-                x for x in self.selesai_checked_items if x != item_label
-            ]
+            self.selesai_checked_items = [x for x in self.selesai_checked_items if x != item_label]
         else:
             self.selesai_checked_items = [*self.selesai_checked_items, item_label]
 
@@ -745,22 +1036,50 @@ class MaintenanceState(rx.State):
     async def submit_tandai_selesai(self) -> rx.event.EventSpec | None:
         if not self.selesai_plan_id:
             return None
-        from itam_pro.services.mock.maintenance_mock import action_tandai_selesai
-
+        self.selesai_error = ""
+        tgl_done = (self.selesai_tgl or "").strip() or date.today().strftime("%Y-%m-%d")
         raw_biaya = "".join(ch for ch in (self.selesai_biaya or "") if ch.isdigit())
         biaya_int = int(raw_biaya) if raw_biaya else 0
-        action_tandai_selesai(
-            plan_id=self.selesai_plan_id,
-            tgl_selesai=self.selesai_tgl,
-            hasil="Perlu tindak lanjut" if self.selesai_ada_temuan else self.selesai_hasil,
-            catatan=self.selesai_catatan,
-            pic=self.selesai_pic,
-            biaya=biaya_int,
-            pelaksana_tipe=self.selesai_pelaksana_tipe,
-            unit_dikerjakan=self.selesai_checked_units,
-            ada_temuan=self.selesai_ada_temuan,
-            checklist_hasil=self.selesai_checked_items,
-        )
+        hasil_final = "Perlu tindak lanjut" if self.selesai_ada_temuan else self.selesai_hasil
+
+        try:
+            if USE_MOCK:
+                action_tandai_selesai(
+                    plan_id=self.selesai_plan_id,
+                    tgl_selesai=tgl_done,
+                    hasil=hasil_final,
+                    catatan=self.selesai_catatan,
+                    pic=self.selesai_pic,
+                    biaya=biaya_int,
+                    pelaksana_tipe=self.selesai_pelaksana_tipe,
+                    unit_dikerjakan=self.selesai_checked_units,
+                    ada_temuan=self.selesai_ada_temuan,
+                    checklist_hasil=self.selesai_checked_items,
+                )
+            else:
+                next_dt = add_interval_clamped(
+                    tgl_done,
+                    self.selesai_interval_nilai,
+                    self.selesai_interval_satuan,
+                )
+                await api_client.complete_maintenance(
+                    self.selesai_plan_id,
+                    {
+                        "tanggal_selesai": tgl_done,
+                        "hasil": hasil_final,
+                        "tindakan": self.selesai_catatan or hasil_final,
+                        "catatan": self.selesai_catatan,
+                        "pic": self.selesai_pic,
+                        "biaya": biaya_int,
+                        "create_next_schedule": True,
+                        "next_due_date": next_dt.strftime("%Y-%m-%d"),
+                        "hitung_dari": "tanggal_selesai",
+                    },
+                )
+        except Exception as exc:
+            self.selesai_error = str(exc) or "Gagal menandai maintenance selesai."
+            return rx.toast.error(self.selesai_error)
+
         self.is_selesai_open = False
         await self._fetch_current_tab()
         return rx.toast("Maintenance selesai dicatat & jadwal berikutnya telah diperbarui.")
@@ -815,43 +1134,89 @@ class MaintenanceState(rx.State):
 
     @rx.event
     async def commit_import_ac_csv(self) -> rx.event.EventSpec:
-        for r in self.import_ac_preview_rows:
-            new_id = f"MP-AC-{len(MOCK_MAINTENANCE_PLANS) + 1:02d}"
-            jml = int(r["jumlah_unit"])
-            MOCK_MAINTENANCE_PLANS.insert(
-                0,
-                {
-                    "id": new_id,
-                    "objek_tipe": "kelompok",
-                    "objek_asset_id": "",
-                    "objek_teks": f"AC · {r['lokasi']} · {r['ruangan']}",
-                    "kategori_chip": "AC",
-                    "lokasi": r["lokasi"],
-                    "ruangan": r["ruangan"],
-                    "jumlah_unit": jml,
-                    "unit_list": [f"AC {i + 1}" for i in range(jml)],
-                    "jenis": "Preventif",
-                    "kegiatan": "Cuci AC (cleaning)",
-                    "frekuensi": f"Tiap {r['interval_bulan']} bulan",
-                    "interval_nilai": int(r["interval_bulan"]),
-                    "interval_satuan": "bulan",
-                    "hitung_dari": "tanggal_selesai",
-                    "terakhir_dilakukan": r["last_done"],
-                    "terakhir_hasil": format_date_short_id(r["last_done"]),
-                    "jadwal_berikutnya": r["next_due"],
-                    "pelaksana_tipe": "Vendor",
-                    "pic": "Teknisi AC",
-                    "checklist": [
+        await self._refresh_assets_catalog()
+        imported = 0
+        skipped: list[dict[str, Any]] = []
+        for idx, r in enumerate(self.import_ac_preview_rows, start=1):
+            matched = self._filter_catalog_assets_for_plan(
+                kategori="AC",
+                lokasi=str(r.get("lokasi") or ""),
+                ruangan=str(r.get("ruangan") or ""),
+                objek_tipe="Kelompok aset",
+            )
+            if not matched:
+                skipped.append(
+                    {
+                        "row": idx,
+                        "reason": (
+                            f"Tidak ada aset AC di menu Aset untuk "
+                            f"{r.get('lokasi', '')} - {r.get('ruangan', '')}."
+                        ),
+                    }
+                )
+                continue
+            target_ids = [str(it["id_aset"]) for it in matched if it.get("id_aset")]
+            if USE_MOCK:
+                create_mock_maintenance_plan(
+                    objek_tipe="Kelompok aset",
+                    kategori="AC",
+                    kegiatan="Cuci AC (cleaning)",
+                    jenis="Preventif",
+                    interval_nilai=int(r["interval_bulan"]),
+                    interval_satuan="bulan",
+                    pelaksana_tipe="Vendor",
+                    pic="Teknisi AC",
+                    lokasi=str(r["lokasi"]),
+                    ruangan=str(r["ruangan"]),
+                    terakhir_dilakukan=str(r["last_done"]),
+                    jadwal_berikutnya=str(r["next_due"]),
+                    checklist=[
                         "Cuci indoor",
                         "Cuci outdoor",
                         "Cek freon / tekanan",
                         "Cek saluran pembuangan",
                     ],
-                    "catatan": f"{jml} unit",
-                },
+                )
+            else:
+                if r.get("last_done"):
+                    for aid in target_ids:
+                        await api_client.create_maintenance_plan(
+                            {
+                                "id_aset": aid,
+                                "jenis_maintenance": "Preventif",
+                                "judul": "Cuci AC (cleaning)",
+                                "deskripsi": "Cuci AC (cleaning)",
+                                "teknisi": "Teknisi AC",
+                                "vendor_servis": "Teknisi AC",
+                                "tanggal_jadwal": str(r["last_done"]),
+                                "tanggal_selesai": str(r["last_done"]),
+                                "status": "Selesai",
+                                "is_recurring": False,
+                                "siklus": "Sekali",
+                            }
+                        )
+                await api_client.create_bulk_maintenance(
+                    {
+                        "id_assets": target_ids,
+                        "jenis_maintenance": "Preventif",
+                        "judul": "Cuci AC (cleaning)",
+                        "deskripsi": "Cuci AC (cleaning)",
+                        "teknisi": "Teknisi AC",
+                        "tanggal_jadwal": str(r["next_due"]),
+                        "is_recurring": True,
+                        "interval_nilai": int(r["interval_bulan"]),
+                        "interval_satuan": "bulan",
+                        "siklus": f"{int(r['interval_bulan'])} bulan",
+                    }
+                )
+            imported += 1
+
+        self.import_ac_errors = skipped
+        if imported == 0:
+            return rx.toast.error(
+                "Tidak ada rencana AC yang diimpor karena belum ada unit AC "
+                "yang cocok di menu Aset."
             )
         self.is_import_ac_open = False
         await self._fetch_current_tab()
-        return rx.toast(
-            f"Berhasil mengimpor {len(self.import_ac_preview_rows)} rencana AC dari CSV."
-        )
+        return rx.toast(f"Berhasil mengimpor {imported} rencana AC berdasarkan aset di menu AC.")
