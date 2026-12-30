@@ -47,6 +47,7 @@ from itam_pro.services.mock.seed import (
     validate_and_coerce_custom_values,
 )
 from itam_pro.services.router_utils import get_current_params, get_current_raw_path
+from itam_pro.states.nav_state import DEFAULT_SIDEBAR_COUNTS, SidebarCountsState
 
 
 class CustomTableRowDef(TypedDict):
@@ -146,23 +147,6 @@ def _parse_ups_pc_list(raw: Any) -> list[str]:
     return result
 
 
-_DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
-    "all": 0,
-    "komputer": 0,
-    "laptop": 0,
-    "monitor": 0,
-    "keyboard-mouse": 0,
-    "ssd-hdd": 0,
-    "ram": 0,
-    "ups": 0,
-    "ac": 0,
-    "cctv": 0,
-    "kendaraan": 0,
-    "furnitur": 0,
-    "jaringan": 0,
-    "lainnya": 0,
-}
-
 _EMPTY_CATEGORY_KPI: dict[str, Any] = {
     "slug": "",
     "hero_label": "",
@@ -208,8 +192,7 @@ class AssetState(rx.State):
     sort_by: str = ""
     sort_dir: str = "asc"
 
-    # Counts seragam untuk Kartu, Baris Kategori, dan Sidebar (Seksi 7 & 8)
-    sidebar_counts: dict[str, int] = dict(_DEFAULT_SIDEBAR_COUNTS)
+    # Counts seragam untuk Kartu dan Baris Kategori (Seksi 7 & 8)
     category_kpi: dict[str, Any] = dict(_EMPTY_CATEGORY_KPI)
     summary_counts: dict[str, int] = {
         "total": 77,
@@ -286,10 +269,10 @@ class AssetState(rx.State):
     form_sn_warning: str = ""
     is_saving: bool = False
 
-    # Snapshot data asli saat Edit untuk mencegah perubahan diam-diam
-    form_orig_item: dict[str, Any] = {}
-    form_initial_snapshot: dict[str, Any] = {}
-    form_orig_empty_required: list[str] = []
+    # Snapshot data asli saat Edit untuk mencegah perubahan diam-diam (backend-only)
+    _form_orig_item: dict[str, Any] = {}
+    _form_initial_snapshot: dict[str, Any] = {}
+    _form_orig_empty_required: list[str] = []
 
     # Field Inti pada Form
     form_id_aset: str = ""
@@ -1525,8 +1508,6 @@ class AssetState(rx.State):
     async def fetch_assets(self) -> None:
         """Ambil daftar aset dari api_client.get_assets sesuai filter aktif."""
         self.is_loading = True
-        # Pastikan seluruh key default sidebar_counts selalu ada
-        self.sidebar_counts = {**_DEFAULT_SIDEBAR_COUNTS, **(self.sidebar_counts or {})}
         try:
             if self.current_slug == "lainnya":
                 tables = await api_client.get_custom_tables()
@@ -1565,11 +1546,15 @@ class AssetState(rx.State):
                 self.category_kpi = dict(_EMPTY_CATEGORY_KPI)
             self.computer_id_options = await api_client.get_computer_ids()
             if "category_counts" in res and isinstance(res["category_counts"], dict):
-                self.sidebar_counts = {
-                    **_DEFAULT_SIDEBAR_COUNTS,
-                    **self.sidebar_counts,
-                    **res["category_counts"],
-                }
+                try:
+                    sidebar_st = await self.get_state(SidebarCountsState)
+                    sidebar_st.sidebar_counts = {
+                        **DEFAULT_SIDEBAR_COUNTS,
+                        **(sidebar_st.sidebar_counts or {}),
+                        **res["category_counts"],
+                    }
+                except Exception:
+                    pass
             if "summary" in res and isinstance(res["summary"], dict):
                 merged_summary = {**self.summary_counts, **res["summary"]}
                 tot_all = int(merged_summary.get("total", 0) or 0)
@@ -1971,9 +1956,9 @@ class AssetState(rx.State):
         self.form_sn_warning = ""
         self.is_saving = False
         self.form_maintenance_dates_locked = False
-        self.form_orig_item = {}
-        self.form_initial_snapshot = {}
-        self.form_orig_empty_required = []
+        self._form_orig_item = {}
+        self._form_initial_snapshot = {}
+        self._form_orig_empty_required = []
         self.form_duplicate_count = "1"
         self.duplicate_count_form = 1
         if USE_MOCK or not self.computer_id_options:
@@ -2242,8 +2227,8 @@ class AssetState(rx.State):
 
         if mode == "edit":
             self.form_id_aset = str(plain_item.get("id_aset") or "")
-            self.form_orig_item = plain_item
-            self.form_initial_snapshot = {
+            self._form_orig_item = plain_item
+            self._form_initial_snapshot = {
                 "kategori": self.form_kategori,
                 "sub_kategori": self.form_sub_kategori,
                 "nama_aset": self.form_nama_aset,
@@ -2263,7 +2248,7 @@ class AssetState(rx.State):
                 "attributes": _to_plain(attrs),
             }
             missing_orig = self._collect_empty_required_fields()
-            self.form_orig_empty_required = [k for k, _ in missing_orig]
+            self._form_orig_empty_required = [k for k, _ in missing_orig]
             if missing_orig:
                 labels = ", ".join(lbl for _, lbl in missing_orig)
                 self.form_warning = (
@@ -2275,9 +2260,9 @@ class AssetState(rx.State):
                 kategori,
                 jenis=self.form_sub_kategori,
             )
-            self.form_orig_item = {}
-            self.form_initial_snapshot = {}
-            self.form_orig_empty_required = []
+            self._form_orig_item = {}
+            self._form_initial_snapshot = {}
+            self._form_orig_empty_required = []
 
         self._check_sn_warning()
         self.form_modal_open = True
@@ -2411,7 +2396,7 @@ class AssetState(rx.State):
         """Validasi form 13 kategori dan bangun payload (delta bersih saat Edit)."""
         self.form_error = ""
         is_edit = self.form_mode == "edit"
-        orig_empty = set(self.form_orig_empty_required) if is_edit else set()
+        orig_empty = set(self._form_orig_empty_required) if is_edit else set()
 
         missing_fields = self._collect_empty_required_fields()
         blocking_missing = [
@@ -2571,8 +2556,8 @@ class AssetState(rx.State):
             return payload_add
 
         # Mode EDIT: hanya sertakan field yang benar-benar diubah oleh pengguna
-        orig = _to_plain(self.form_orig_item or {})
-        snap = _to_plain(self.form_initial_snapshot or {})
+        orig = _to_plain(self._form_orig_item or {})
+        snap = _to_plain(self._form_initial_snapshot or {})
         orig_attrs: dict[str, Any] = _to_plain(orig.get("attributes") or {})
         snap_attrs: dict[str, Any] = _to_plain(snap.get("attributes") or {})
 

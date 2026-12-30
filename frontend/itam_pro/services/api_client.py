@@ -19,68 +19,61 @@ from xml.sax.saxutils import escape as xml_escape
 import httpx
 
 from itam_pro.config import USE_MOCK
-from itam_pro.services.mock.audit_mock import (
-    export_mock_audit_csv,
-    get_mock_audit_detail,
-    query_audit_logs,
-    record_audit_event,
-)
-from itam_pro.services.mock.auth_mock import MOCK_USERS, verify_mock_login
-from itam_pro.services.mock.credential_mock import (
-    get_filtered_credentials,
-    reveal_mock_credential,
-)
-from itam_pro.services.mock.dashboard_mock import get_mock_dashboard_summary
-from itam_pro.services.mock.finance_mock import (
-    action_jadikan_aset,
-    action_pay_bill,
-    query_bills,
-    query_invoices,
-    query_purchases,
-)
-from itam_pro.services.mock.ip_mock import (
-    create_mock_ip_entry,
-    delete_mock_ip_entry,
-    find_ip_duplicate_owner,
-    find_mac_duplicate_warning,
-    get_mock_ip_map,
-    get_vms_on_host,
-    has_kendala,
-    is_ip_in_registered_subnet,
-    is_valid_ipv4,
-    query_mock_ip_entries,
-    update_mock_ip_entry,
-)
-from itam_pro.services.mock.maintenance_mock import (
-    action_buat_jadwal_massal,
-    action_tandai_selesai,
-    create_mock_maintenance_plan,
-    get_mock_maintenance_assets_catalog,
-    query_maintenance_logs,
-    query_maintenance_plans,
-)
-from itam_pro.services.mock.seed import (
-    add_mock_custom_table_column,
-    create_mock_assets,
-    create_mock_custom_table,
-    delete_mock_asset,
-    delete_mock_custom_table,
-    export_mock_assets_csv,
-    find_sn_duplicate,
-    get_mock_category_counts,
-    get_mock_computer_ids,
-    list_mock_custom_tables,
-    peek_next_asset_id,
-    query_mock_assets,
-    update_mock_asset,
-    update_mock_custom_table,
-)
-from itam_pro.services.power_service import (
-    query_server_power,
-    remove_server_power_entry,
-    save_server_power_entry,
-)
 from itam_pro.services.validators import normalize_mac_address
+
+
+def _audit_mock() -> Any:
+    from itam_pro.services.mock import audit_mock
+
+    return audit_mock
+
+
+def _auth_mock() -> Any:
+    from itam_pro.services.mock import auth_mock
+
+    return auth_mock
+
+
+def _credential_mock() -> Any:
+    from itam_pro.services.mock import credential_mock
+
+    return credential_mock
+
+
+def _dashboard_mock() -> Any:
+    from itam_pro.services.mock import dashboard_mock
+
+    return dashboard_mock
+
+
+def _finance_mock() -> Any:
+    from itam_pro.services.mock import finance_mock
+
+    return finance_mock
+
+
+def _ip_mock() -> Any:
+    from itam_pro.services.mock import ip_mock
+
+    return ip_mock
+
+
+def _maintenance_mock() -> Any:
+    from itam_pro.services.mock import maintenance_mock
+
+    return maintenance_mock
+
+
+def _seed_mock() -> Any:
+    from itam_pro.services.mock import seed
+
+    return seed
+
+
+def _power_service() -> Any:
+    from itam_pro.services import power_service
+
+    return power_service
 
 BACKEND_URL: str = os.getenv("BACKEND_INTERNAL_URL", "http://backend:8001")
 
@@ -714,7 +707,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Autentikasi pengguna ke Mock Service atau Backend FastAPI."""
         if USE_MOCK:
-            result = verify_mock_login(username, password)
+            result = _auth_mock().verify_mock_login(username, password)
             if not result:
                 raise AuthenticationError("Username atau password salah")
             return result
@@ -752,7 +745,7 @@ class APIClient:
     async def get_dashboard_summary(self, token: str | None = None) -> dict[str, Any]:
         """Ambil ringkasan data Dashboard dari Mock Service atau Backend FastAPI."""
         if USE_MOCK:
-            return get_mock_dashboard_summary()
+            return _dashboard_mock().get_mock_dashboard_summary()
 
         response = await self.request(
             method="GET",
@@ -770,7 +763,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Ambil daftar aset dengan filter & paginasi untuk Semua Aset atau /assets/c/[slug]."""
         if USE_MOCK:
-            return query_mock_assets(filters=filters, page=page, page_size=page_size)
+            return _seed_mock().query_mock_assets(filters=filters, page=page, page_size=page_size)
 
         clean_filters = dict(filters)
         attr_filters = clean_filters.pop("attr_filters", None)
@@ -797,7 +790,7 @@ class APIClient:
             )
             return response  # type: ignore[return-value]
         except ServiceUnavailableError:
-            return query_mock_assets(filters=filters, page=page, page_size=page_size)
+            return _seed_mock().query_mock_assets(filters=filters, page=page, page_size=page_size)
 
     async def export_assets_csv(
         self,
@@ -806,7 +799,7 @@ class APIClient:
     ) -> tuple[bytes, str]:
         """Export seluruh baris aset sesuai filter aktif dengan kolom khusus kategori."""
         if USE_MOCK:
-            return export_mock_assets_csv(filters=filters)
+            return _seed_mock().export_mock_assets_csv(filters=filters)
 
         clean_filters = dict(filters)
         attr_filters = clean_filters.pop("attr_filters", None)
@@ -841,7 +834,7 @@ class APIClient:
             httpx.TimeoutException,
             httpx.RequestError,
         ):
-            return export_mock_assets_csv(filters=filters)
+            return _seed_mock().export_mock_assets_csv(filters=filters)
 
     async def create_assets(
         self,
@@ -851,7 +844,7 @@ class APIClient:
     ) -> list[dict[str, Any]]:
         """Tambah 1 atau N unit aset fisik baru beserta attributes-nya."""
         if USE_MOCK:
-            return create_mock_assets(payload=payload, count=duplicate_count)
+            return _seed_mock().create_mock_assets(payload=payload, count=duplicate_count)
 
         if duplicate_count > 1:
             response = await self.request(
@@ -880,7 +873,7 @@ class APIClient:
     ) -> dict[str, Any] | None:
         """Perbarui satu aset beserta attributes-nya."""
         if USE_MOCK:
-            return update_mock_asset(asset_id=asset_id, payload=payload)
+            return _seed_mock().update_mock_asset(asset_id=asset_id, payload=payload)
 
         response = await self.request(
             method="PUT",
@@ -897,7 +890,7 @@ class APIClient:
     ) -> bool:
         """Hapus satu aset."""
         if USE_MOCK:
-            return delete_mock_asset(asset_id=asset_id)
+            return _seed_mock().delete_mock_asset(asset_id=asset_id)
 
         await self.request(
             method="DELETE",
@@ -1585,20 +1578,20 @@ class APIClient:
         return {"status": "ok", "merged_from": src, "merged_into": tgt}
 
     def check_sn_duplicate_sync(self, sn_pid: str, exclude_id: str = "") -> str | None:
-        return find_sn_duplicate(sn_pid=sn_pid, exclude_id=exclude_id)
+        return _seed_mock().find_sn_duplicate(sn_pid=sn_pid, exclude_id=exclude_id)
 
     def peek_next_id_sync(self, kategori: str, jenis: str = "") -> str:
-        return peek_next_asset_id(kategori=kategori, jenis=jenis)
+        return _seed_mock().peek_next_asset_id(kategori=kategori, jenis=jenis)
 
     def get_category_counts_sync(self) -> dict[str, int]:
-        return get_mock_category_counts()
+        return _seed_mock().get_mock_category_counts()
 
     def get_computer_ids_sync(self) -> list[str]:
-        return get_mock_computer_ids()
+        return _seed_mock().get_mock_computer_ids()
 
     def get_custom_tables_sync(self) -> list[dict[str, Any]]:
         """Ambil daftar definisi tabel kustom secara sinkron (mode mock)."""
-        return list_mock_custom_tables()
+        return _seed_mock().list_mock_custom_tables()
 
     async def get_custom_tables(
         self,
@@ -1606,7 +1599,7 @@ class APIClient:
     ) -> list[dict[str, Any]]:
         """Ambil daftar seluruh definisi tabel kustom pada menu Lainnya."""
         if USE_MOCK:
-            return list_mock_custom_tables()
+            return _seed_mock().list_mock_custom_tables()
         try:
             res = await self.request(
                 method="GET",
@@ -1617,7 +1610,7 @@ class APIClient:
                 return list(res["items"])
             return []
         except ServiceUnavailableError:
-            return list_mock_custom_tables()
+            return _seed_mock().list_mock_custom_tables()
 
     async def create_custom_table(
         self,
@@ -1626,7 +1619,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Buat definisi tabel kustom baru pada menu Lainnya."""
         if USE_MOCK:
-            return create_mock_custom_table(
+            return _seed_mock().create_mock_custom_table(
                 nama=str(payload.get("nama") or ""),
                 columns=list(payload.get("columns") or []),
             )
@@ -1646,7 +1639,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Tambahkan kolom baru pada tabel kustom tanpa menghilangkan data lama."""
         if USE_MOCK:
-            return add_mock_custom_table_column(
+            return _seed_mock().add_mock_custom_table_column(
                 table_id=table_id,
                 label=str(payload.get("label") or ""),
                 col_type=str(payload.get("type") or "Teks"),
@@ -1667,7 +1660,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Perbarui nama atau daftar kolom tabel kustom."""
         if USE_MOCK:
-            return update_mock_custom_table(
+            return _seed_mock().update_mock_custom_table(
                 table_id=table_id,
                 nama=payload.get("nama"),
                 columns=payload.get("columns"),
@@ -1687,7 +1680,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Hapus tabel kustom kosong (ditolak bila masih berisi data)."""
         if USE_MOCK:
-            return delete_mock_custom_table(table_id=table_id)
+            return _seed_mock().delete_mock_custom_table(table_id=table_id)
         res = await self.request(
             method="DELETE",
             endpoint=f"/api/v1/assets/custom-tables/{table_id}",
@@ -1698,7 +1691,7 @@ class APIClient:
     async def get_computer_ids(self, token: str | None = None) -> list[str]:
         """Ambil daftar ID Aset Komputer (PC & SRV) untuk dropdown RAM, SSD/HDD, dan UPS."""
         if USE_MOCK:
-            return get_mock_computer_ids()
+            return _seed_mock().get_mock_computer_ids()
         try:
             res = await self.request(
                 method="GET",
@@ -1708,7 +1701,7 @@ class APIClient:
             if isinstance(res, dict) and isinstance(res.get("items"), list):
                 return [str(x) for x in res["items"] if str(x).strip()]
         except ServiceUnavailableError:
-            return get_mock_computer_ids()
+            return _seed_mock().get_mock_computer_ids()
         return []
 
     async def get_ip_entries(
@@ -1721,7 +1714,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Ambil daftar entri IP & Server (VM) dengan filter, sort numerik, & KPI."""
         if self.use_mock:
-            return query_mock_ip_entries(
+            return _ip_mock().query_mock_ip_entries(
                 grup=grup,
                 filters=filters,
                 page=page,
@@ -1743,7 +1736,9 @@ class APIClient:
             )
             return response  # type: ignore[return-value]
         except ServiceUnavailableError:
-            return query_mock_ip_entries(grup=grup, filters=filters, page=page, page_size=page_size)
+            return _ip_mock().query_mock_ip_entries(
+                grup=grup, filters=filters, page=page, page_size=page_size
+            )
 
     async def create_ip_entry(
         self,
@@ -1752,7 +1747,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Tambah satu entri IP baru."""
         if self.use_mock:
-            return create_mock_ip_entry(payload=payload)
+            return _ip_mock().create_mock_ip_entry(payload=payload)
 
         response = await self.request(
             method="POST",
@@ -1770,7 +1765,7 @@ class APIClient:
     ) -> dict[str, Any] | None:
         """Perbarui satu entri IP."""
         if self.use_mock:
-            return update_mock_ip_entry(entry_id=entry_id, payload=payload)
+            return _ip_mock().update_mock_ip_entry(entry_id=entry_id, payload=payload)
 
         response = await self.request(
             method="PUT",
@@ -1787,7 +1782,7 @@ class APIClient:
     ) -> bool:
         """Hapus satu entri IP."""
         if self.use_mock:
-            return delete_mock_ip_entry(entry_id=entry_id)
+            return _ip_mock().delete_mock_ip_entry(entry_id=entry_id)
 
         await self.request(
             method="DELETE",
@@ -1797,26 +1792,28 @@ class APIClient:
         return True
 
     def check_ip_duplicate_sync(self, ip_address: str, exclude_id: str = "") -> str | None:
-        return find_ip_duplicate_owner(ip_address=ip_address, exclude_id=exclude_id)
+        return _ip_mock().find_ip_duplicate_owner(ip_address=ip_address, exclude_id=exclude_id)
 
     def check_mac_duplicate_sync(self, mac_address: str, exclude_id: str = "") -> str:
-        return find_mac_duplicate_warning(mac_address=mac_address, exclude_id=exclude_id)
+        return _ip_mock().find_mac_duplicate_warning(
+            mac_address=mac_address, exclude_id=exclude_id
+        )
 
     def validate_ipv4_sync(self, ip_address: str) -> bool:
-        return is_valid_ipv4(ip_str=ip_address)
+        return _ip_mock().is_valid_ipv4(ip_str=ip_address)
 
     def get_vms_on_host_sync(self, host_asset_id: str) -> list[dict[str, str]]:
-        return get_vms_on_host(host_asset_id=host_asset_id)
+        return _ip_mock().get_vms_on_host(host_asset_id=host_asset_id)
 
     async def get_ip_map(self, subnet: str = "1") -> dict[str, Any]:
         """Ambil peta alokasi IP untuk subnet terdaftar (B4, C1)."""
         if self.use_mock:
-            return get_mock_ip_map(subnet="192.168.1.0/24" if subnet == "1" else subnet)
+            return _ip_mock().get_mock_ip_map(subnet="192.168.1.0/24" if subnet == "1" else subnet)
         try:
             res = await self.request("GET", "/api/v1/ip-allocations/map", params={"subnet": subnet})
             return res if isinstance(res, dict) else {}
         except ServiceUnavailableError:
-            return get_mock_ip_map(subnet="192.168.1.0/24")
+            return _ip_mock().get_mock_ip_map(subnet="192.168.1.0/24")
 
     async def get_ip_print_data(
         self,
@@ -1825,10 +1822,12 @@ class APIClient:
     ) -> dict[str, Any]:
         """B2: Ambil SEMUA baris terfilter (maks 5.000) untuk Cetak & catat ke Audit Log."""
         if self.use_mock:
-            res = query_mock_ip_entries(grup="Semua", filters=filters, page=1, page_size=5001)
+            res = _ip_mock().query_mock_ip_entries(
+                grup="Semua", filters=filters, page=1, page_size=5001
+            )
             items = res.get("items", [])
             if record_log:
-                record_audit_event(
+                _audit_mock().record_audit_event(
                     "Administrator IT",
                     "ip.print",
                     "IP-PRINT",
@@ -1853,21 +1852,20 @@ class APIClient:
     ) -> dict[str, Any]:
         """A1: Commit hasil import IP ke database (mendukung mode skip dan update)."""
         if self.use_mock:
+            ip_mock = _ip_mock()
             rows = valid_rows or []
             imported_cnt = 0
             updated_cnt = 0
             skipped_cnt = 0
             for r in rows:
                 ip_addr = str(r.get("ip_address", "")).strip()
-                owner = find_ip_duplicate_owner(ip_addr)
+                owner = ip_mock.find_ip_duplicate_owner(ip_addr)
                 if owner:
                     if duplicate_mode == "update":
-                        from itam_pro.services.mock.ip_mock import MOCK_IP_ENTRIES
-
                         target_id = next(
                             (
                                 str(e["id"])
-                                for e in MOCK_IP_ENTRIES
+                                for e in ip_mock.MOCK_IP_ENTRIES
                                 if str(e.get("ip_address")) == ip_addr
                             ),
                             "",
@@ -1878,14 +1876,14 @@ class APIClient:
                                 if r.get("has_mac_column") is False
                                 else r
                             )
-                            update_mock_ip_entry(target_id, upd_row)
+                            ip_mock.update_mock_ip_entry(target_id, upd_row)
                             updated_cnt += 1
                     else:
                         skipped_cnt += 1
                 else:
-                    create_mock_ip_entry(r)
+                    ip_mock.create_mock_ip_entry(r)
                     imported_cnt += 1
-            record_audit_event(
+            _audit_mock().record_audit_event(
                 "Administrator IT",
                 "ip.import",
                 "IP-IMPORT",
@@ -2065,6 +2063,7 @@ class APIClient:
                 return ""
             return (row_vals[c_idx] or "").strip()
 
+        ip_mock = _ip_mock()
         seen_in_file: set[str] = set()
         valid_rows: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
@@ -2097,7 +2096,7 @@ class APIClient:
                     }
                 )
                 continue
-            if not is_valid_ipv4(ip_val):
+            if not ip_mock.is_valid_ipv4(ip_val):
                 errors.append(
                     {
                         "row": idx,
@@ -2107,7 +2106,7 @@ class APIClient:
                     }
                 )
                 continue
-            if not is_ip_in_registered_subnet(ip_val):
+            if not ip_mock.is_ip_in_registered_subnet(ip_val):
                 errors.append(
                     {
                         "row": idx,
@@ -2205,7 +2204,7 @@ class APIClient:
                 continue
 
             seen_in_file.add(ip_val)
-            ket_clean = ket_val if has_kendala(ket_val, fungsi_val) else ""
+            ket_clean = ket_val if ip_mock.has_kendala(ket_val, fungsi_val) else ""
             valid_rows.append(
                 {
                     "row": idx,
@@ -2320,7 +2319,7 @@ class APIClient:
         page_size: int = 10,
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return query_purchases(filters, page, page_size)
+            return _finance_mock().query_purchases(filters, page, page_size)
         params: dict[str, Any] = {
             "tab": "pembelian",
             "page": page,
@@ -2336,7 +2335,7 @@ class APIClient:
         payload: dict[str, Any],
     ) -> dict[str, Any]:
         if USE_MOCK:
-            codes = action_jadikan_aset(
+            codes = _finance_mock().action_jadikan_aset(
                 id_pembelian,
                 str(payload.get("kategori", "PC")),
                 str(payload.get("kepemilikan", "XML")),
@@ -2359,7 +2358,7 @@ class APIClient:
         page_size: int = 10,
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return query_invoices(filters, page, page_size)
+            return _finance_mock().query_invoices(filters, page, page_size)
         params: dict[str, Any] = {
             "tab": "invoice",
             "page": page,
@@ -2376,7 +2375,7 @@ class APIClient:
         page_size: int = 10,
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return query_bills(filters, page, page_size)
+            return _finance_mock().query_bills(filters, page, page_size)
         params: dict[str, Any] = {
             "tab": "tagihan berulang",
             "page": page,
@@ -2388,7 +2387,7 @@ class APIClient:
 
     async def pay_bill(self, bill_id: str, tgl_bayar: str, nominal: int) -> bool:
         if USE_MOCK:
-            action_pay_bill(bill_id, tgl_bayar, nominal)
+            _finance_mock().action_pay_bill(bill_id, tgl_bayar, nominal)
             return True
         await self.request(
             "POST",
@@ -2404,7 +2403,7 @@ class APIClient:
         page_size: int = 10,
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return query_maintenance_plans(filters, page, page_size)
+            return _maintenance_mock().query_maintenance_plans(filters, page, page_size)
         params: dict[str, Any] = {
             "tab": "jadwal",
             "page": page,
@@ -2421,7 +2420,7 @@ class APIClient:
         page_size: int = 10,
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return query_maintenance_logs(filters, page, page_size)
+            return _maintenance_mock().query_maintenance_logs(filters, page, page_size)
         params: dict[str, Any] = {
             "tab": "riwayat",
             "page": page,
@@ -2438,7 +2437,7 @@ class APIClient:
         ruangan: str = "",
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return get_mock_maintenance_assets_catalog(
+            return _maintenance_mock().get_mock_maintenance_assets_catalog(
                 kategori=kategori,
                 lokasi=lokasi,
                 ruangan=ruangan,
@@ -2462,7 +2461,7 @@ class APIClient:
         payload: dict[str, Any],
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return create_mock_maintenance_plan(
+            return _maintenance_mock().create_mock_maintenance_plan(
                 objek_tipe=str(payload.get("objek_tipe") or "Satu aset"),
                 kategori=str(payload.get("kategori") or "AC"),
                 kegiatan=str(payload.get("judul") or payload.get("kegiatan") or ""),
@@ -2490,7 +2489,7 @@ class APIClient:
         payload: dict[str, Any],
     ) -> dict[str, Any]:
         if USE_MOCK:
-            return action_tandai_selesai(
+            return _maintenance_mock().action_tandai_selesai(
                 plan_id=plan_id,
                 tgl_selesai=str(payload.get("tanggal_selesai") or ""),
                 hasil=str(payload.get("hasil") or "Normal"),
@@ -2514,7 +2513,7 @@ class APIClient:
         pic: str,
     ) -> bool:
         if USE_MOCK:
-            action_tandai_selesai(plan_id, tgl_selesai, hasil, catatan, pic)
+            _maintenance_mock().action_tandai_selesai(plan_id, tgl_selesai, hasil, catatan, pic)
             return True
         await self.request(
             "POST",
@@ -2541,7 +2540,7 @@ class APIClient:
         if isinstance(kategori, dict):
             payload = kategori
             if USE_MOCK:
-                action_buat_jadwal_massal(
+                _maintenance_mock().action_buat_jadwal_massal(
                     str(payload.get("kategori") or "Semua"),
                     str(payload.get("judul") or payload.get("kegiatan") or ""),
                     str(
@@ -2561,7 +2560,9 @@ class APIClient:
             )
             return res if isinstance(res, dict) else {"created_count": 0, "items": []}
         if USE_MOCK:
-            action_buat_jadwal_massal(kategori, kegiatan, jenis, frekuensi, tgl_mulai, pic)
+            _maintenance_mock().action_buat_jadwal_massal(
+                kategori, kegiatan, jenis, frekuensi, tgl_mulai, pic
+            )
             return True
         await self.request(
             "POST",
@@ -2603,7 +2604,9 @@ class APIClient:
                 permissions = {"website": "reveal", "mikrotik": "view"}
             elif token == "mock-token-viewer":
                 permissions = {}
-            return get_filtered_credentials(permissions, filters, page, page_size)
+            return _credential_mock().get_filtered_credentials(
+                permissions, filters, page, page_size
+            )
 
         if USE_MOCK:
             return _mock_creds()
@@ -2626,7 +2629,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Buka rahasia kredensial (dengan audit trail)."""
         if USE_MOCK:
-            return await reveal_mock_credential(crd_id, field_key, actor)
+            return await _credential_mock().reveal_mock_credential(crd_id, field_key, actor)
         try:
             res = await self.request("POST", f"/api/v1/credentials/{crd_id}/reveal")
             if isinstance(res, dict):
@@ -2637,7 +2640,7 @@ class APIClient:
                 }
             return {"value": "", "expires_in": 0}
         except ServiceUnavailableError:
-            return await reveal_mock_credential(crd_id, field_key, actor)
+            return await _credential_mock().reveal_mock_credential(crd_id, field_key, actor)
 
     async def get_server_power(
         self,
@@ -2647,7 +2650,9 @@ class APIClient:
     ) -> dict[str, Any]:
         """Ambil daftar Rekap Watt Server beserta ringkasan ESTIMASI."""
         if USE_MOCK:
-            return query_server_power(filters=filters, page=page, page_size=page_size)
+            return _power_service().query_server_power(
+                filters=filters, page=page, page_size=page_size
+            )
         clean_filters = {
             k: v
             for k, v in filters.items()
@@ -2662,7 +2667,9 @@ class APIClient:
             res = await self.request("GET", "/api/v1/watt-server", params=params)
             return res if isinstance(res, dict) else {"items": [], "total": 0, "summary": {}}
         except ServiceUnavailableError:
-            return query_server_power(filters=filters, page=page, page_size=page_size)
+            return _power_service().query_server_power(
+                filters=filters, page=page, page_size=page_size
+            )
 
     async def generate_watt_excel_bytes(
         self,
@@ -2728,7 +2735,7 @@ class APIClient:
     ) -> dict[str, Any]:
         """Tambah atau perbarui entri Rekap Watt Server secara manual."""
         if USE_MOCK:
-            return save_server_power_entry(payload=payload, asset_id=asset_id)
+            return _power_service().save_server_power_entry(payload=payload, asset_id=asset_id)
         if asset_id and asset_id.strip():
             res = await self.request(
                 "PUT",
@@ -2742,7 +2749,7 @@ class APIClient:
     async def delete_server_power(self, asset_id: str) -> bool:
         """Hapus satu entri server dari Rekap Watt Server."""
         if USE_MOCK:
-            return remove_server_power_entry(asset_id=asset_id)
+            return _power_service().remove_server_power_entry(asset_id=asset_id)
         await self.request("DELETE", f"/api/v1/watt-server/{asset_id.strip()}")
         return True
 
@@ -2818,7 +2825,7 @@ class APIClient:
                 for idx, it in enumerate(MOCK_POWER_CATALOG):
                     if it.get("id") == item_id:
                         MOCK_POWER_CATALOG[idx] = {**it, **payload, "id": item_id}
-                        record_audit_event(
+                        _audit_mock().record_audit_event(
                             actor,
                             "power.catalog.update",
                             f"CAT-{item_id}",
@@ -2829,7 +2836,7 @@ class APIClient:
             new_id = max((int(x.get("id", 0)) for x in MOCK_POWER_CATALOG), default=0) + 1
             new_item = {"id": new_id, "aktif": True, **payload}
             MOCK_POWER_CATALOG.insert(0, new_item)
-            record_audit_event(
+            _audit_mock().record_audit_event(
                 actor,
                 "power.catalog.create",
                 f"CAT-{new_id}",
@@ -2882,7 +2889,7 @@ class APIClient:
             if v is not None and str(v).strip() != ""
         }
         if self.use_mock:
-            return query_audit_logs(clean_filters, page=page, page_size=page_size)
+            return _audit_mock().query_audit_logs(clean_filters, page=page, page_size=page_size)
         params: dict[str, Any] = {
             "page": page,
             "page_size": min(max(1, page_size), 100),
@@ -2892,17 +2899,17 @@ class APIClient:
             res = await self.request("GET", "/api/v1/audit-logs", params=params)
             return res if isinstance(res, dict) else {"items": res}
         except ServiceUnavailableError:
-            return query_audit_logs(clean_filters, page=page, page_size=page_size)
+            return _audit_mock().query_audit_logs(clean_filters, page=page, page_size=page_size)
 
     async def get_audit_log_detail(self, identifier: str) -> dict[str, Any]:
         """Ambil detail satu kejadian Audit Log."""
         if self.use_mock:
-            return get_mock_audit_detail(identifier)
+            return _audit_mock().get_mock_audit_detail(identifier)
         try:
             res = await self.request("GET", f"/api/v1/audit-logs/{identifier}")
             return res if isinstance(res, dict) else {}
         except ServiceUnavailableError:
-            return get_mock_audit_detail(identifier)
+            return _audit_mock().get_mock_audit_detail(identifier)
 
     async def export_audit_logs_csv(
         self,
@@ -2916,7 +2923,7 @@ class APIClient:
             if v is not None and str(v).strip() != ""
         }
         if self.use_mock:
-            return export_mock_audit_csv(clean_filters, actor=actor)
+            return _audit_mock().export_mock_audit_csv(clean_filters, actor=actor)
         client = self._get_client()
         headers = self._build_headers(accept="text/csv")
         try:
@@ -2929,9 +2936,9 @@ class APIClient:
             response.raise_for_status()
             return response.content
         except ServiceUnavailableError:
-            return export_mock_audit_csv(clean_filters, actor=actor)
+            return _audit_mock().export_mock_audit_csv(clean_filters, actor=actor)
         except (httpx.ConnectError, httpx.TimeoutException, httpx.RequestError):
-            return export_mock_audit_csv(clean_filters, actor=actor)
+            return _audit_mock().export_mock_audit_csv(clean_filters, actor=actor)
 
     async def get_users(
         self,
@@ -2941,7 +2948,8 @@ class APIClient:
     ) -> dict[str, Any]:
         """Ambil daftar pengguna dari Mock atau Backend."""
         if self.use_mock:
-            return {"items": list(MOCK_USERS.values()), "total": len(MOCK_USERS)}
+            mock_users = _auth_mock().MOCK_USERS
+            return {"items": list(mock_users.values()), "total": len(mock_users)}
         params: dict[str, Any] = {"page": page, "page_size": page_size}
         if filters:
             params.update(filters)
@@ -2949,7 +2957,8 @@ class APIClient:
             res = await self.request("GET", "/api/v1/users", params=params)
             return res if isinstance(res, dict) else {"items": res}
         except ServiceUnavailableError:
-            return {"items": list(MOCK_USERS.values()), "total": len(MOCK_USERS)}
+            mock_users = _auth_mock().MOCK_USERS
+            return {"items": list(mock_users.values()), "total": len(mock_users)}
 
     async def change_password(
         self,
@@ -2959,12 +2968,13 @@ class APIClient:
         """Ubah password akun sendiri yang sedang login (mendukung USE_MOCK)."""
 
         def _mock_change_pw() -> dict[str, Any]:
-            admin_user = MOCK_USERS.get("admin", {})
+            mock_users = _auth_mock().MOCK_USERS
+            admin_user = mock_users.get("admin", {})
             expected_pw = admin_user.get("password", "password123")
             if old_password != expected_pw:
                 raise Exception("Password saat ini salah.")
-            if "admin" in MOCK_USERS:
-                MOCK_USERS["admin"]["password"] = new_password
+            if "admin" in mock_users:
+                mock_users["admin"]["password"] = new_password
             return {"status": "ok"}
 
         if self.use_mock:
@@ -3018,12 +3028,12 @@ class APIClient:
     async def get_dashboard(self) -> dict[str, Any]:
         """Ambil ringkasan Dashboard real-time dari Mock atau Backend."""
         if self.use_mock:
-            return get_mock_dashboard_summary()
+            return _dashboard_mock().get_mock_dashboard_summary()
         try:
             res = await self.request("GET", "/api/v1/dashboard")
             return res if isinstance(res, dict) else {}
         except ServiceUnavailableError:
-            return get_mock_dashboard_summary()
+            return _dashboard_mock().get_mock_dashboard_summary()
 
 
 api_client = APIClient()

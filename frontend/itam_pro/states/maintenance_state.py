@@ -276,10 +276,10 @@ class MaintenanceState(rx.State):
     }
 
     # Katalog aset nyata yang diambil langsung dari menu Aset (tanpa data AC/Kendaraan terpisah)
-    catalog_assets: list[dict[str, Any]] = []
+    _catalog_assets: list[dict[str, Any]] = []
     catalog_asset_counts: dict[str, int] = dict(_DEFAULT_ASSET_COUNTS)
     catalog_locations: list[str] = list(MASTER_LOKASI)
-    catalog_rooms_by_location: dict[str, list[str]] = {}
+    _catalog_rooms_by_location: dict[str, list[str]] = {}
 
     # Filter Bar
     search_query: str = ""
@@ -463,21 +463,21 @@ class MaintenanceState(rx.State):
             all_rooms = sorted(
                 {
                     r
-                    for r_list in (self.catalog_rooms_by_location or {}).values()
+                    for r_list in (self._catalog_rooms_by_location or {}).values()
                     for r in r_list
                     if r
                 },
                 key=str.lower,
             )
             return ["Semua ruangan", *all_rooms]
-        rooms = list((self.catalog_rooms_by_location or {}).get(self.plan_lokasi, []))
+        rooms = list((self._catalog_rooms_by_location or {}).get(self.plan_lokasi, []))
         return ["Semua ruangan", *rooms]
 
     @rx.var(cache=True)
     def asset_options_for_plan(self) -> list[str]:
         """Daftar pilihan aset nyata dari menu Aset sesuai kategori rencana."""
         matched: list[str] = []
-        for it in self.catalog_assets:
+        for it in self._catalog_assets:
             if match_mock_maintenance_category(
                 str(it.get("kategori") or ""),
                 self.massal_kategori,
@@ -557,7 +557,7 @@ class MaintenanceState(rx.State):
         rng = self.plan_ruangan if ruangan is None else ruangan
         tipe = self.plan_objek_tipe if objek_tipe is None else objek_tipe
 
-        items = list(self.catalog_assets)
+        items = list(self._catalog_assets)
         if tipe != "Lokasi" and kat and kat.strip().lower() not in ("semua", "all"):
             items = [
                 it
@@ -612,13 +612,13 @@ class MaintenanceState(rx.State):
                 res_assets = await api_client.get_assets(filters={}, page=1, page_size=500)
                 cat = _build_catalog_from_asset_list(list(res_assets.get("items") or []))
 
-        self.catalog_assets = list(cat.get("items") or [])
+        self._catalog_assets = list(cat.get("items") or [])
         self.catalog_asset_counts = {
             **_DEFAULT_ASSET_COUNTS,
             **(cat.get("asset_counts") or {}),
         }
         self.catalog_locations = list(cat.get("locations") or MASTER_LOKASI)
-        self.catalog_rooms_by_location = dict(cat.get("rooms_by_location") or {})
+        self._catalog_rooms_by_location = dict(cat.get("rooms_by_location") or {})
         self._recalculate_detected_units()
 
     async def _fetch_current_tab(self) -> None:

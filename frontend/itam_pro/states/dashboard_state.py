@@ -16,7 +16,7 @@ import reflex as rx
 from itam_pro.config import USE_MOCK
 from itam_pro.services.api_client import api_client
 from itam_pro.services.validators import format_rupiah, format_tanggal
-from itam_pro.states.asset_state import AssetState
+from itam_pro.states.nav_state import SidebarCountsState
 from itam_pro.styles import Color
 
 try:
@@ -442,9 +442,9 @@ class DashboardState(rx.State):
         raw_cat_counts = kpis.get("category_counts") or data.get("category_counts")
         if raw_cat_counts or raw_categories:
             try:
-                asset_st = await self.get_state(AssetState)
+                sidebar_st = await self.get_state(SidebarCountsState)
                 if isinstance(raw_cat_counts, dict) and raw_cat_counts:
-                    asset_st.sidebar_counts = {
+                    sidebar_st.sidebar_counts = {
                         "all": _safe_int(raw_cat_counts.get("all", total_assets)),
                         "komputer": _safe_int(raw_cat_counts.get("komputer", 0)),
                         "laptop": _safe_int(raw_cat_counts.get("laptop", 0)),
@@ -465,7 +465,7 @@ class DashboardState(rx.State):
                         str(c.get("category_key", "")).lower(): _safe_int(c.get("count", 0))
                         for c in raw_categories
                     }
-                    asset_st.sidebar_counts = {
+                    sidebar_st.sidebar_counts = {
                         "all": total_assets,
                         "komputer": (
                             cat_map.get("komputer", 0)

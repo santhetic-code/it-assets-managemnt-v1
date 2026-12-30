@@ -8,8 +8,7 @@ from typing import Any
 import reflex as rx
 
 from itam_pro.services.category_config import get_pinned_categories
-from itam_pro.states.asset_state import AssetState
-from itam_pro.states.nav_state import NavState
+from itam_pro.states.nav_state import NavState, SidebarCountsState
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Size
 
 _SIDEBAR_SCROLL_CSS = f"""
@@ -207,7 +206,7 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                     "Semua Aset",
                     "/assets",
                     "layout-grid",
-                    badge_count=AssetState.sidebar_counts["all"],
+                    badge_count=SidebarCountsState.sidebar_counts["all"],
                     is_mobile=is_mobile,
                 ),
                 *[
@@ -215,7 +214,7 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                         cfg["name"],
                         f"/assets?category={cfg['slug']}",
                         None,
-                        badge_count=AssetState.sidebar_counts[cfg["slug"]],
+                        badge_count=SidebarCountsState.sidebar_counts[cfg["slug"]],
                         is_mobile=is_mobile,
                         indented=True,
                     )
@@ -229,7 +228,7 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                         cfg["name"],
                         f"/assets?category={cfg['slug']}",
                         None,
-                        badge_count=AssetState.sidebar_counts[cfg["slug"]],
+                        badge_count=SidebarCountsState.sidebar_counts[cfg["slug"]],
                         is_mobile=is_mobile,
                         indented=True,
                     )

@@ -309,7 +309,7 @@ class IPState(rx.State):
         tokens.append(str(tp))
         return tokens
 
-    @rx.var
+    @rx.var(cache=True)
     def import_duplicate_mode_label(self) -> str:
         return (
             "Perbarui data jika IP ada"
@@ -341,7 +341,7 @@ class IPState(rx.State):
     def _get_active_entry(self) -> dict[str, Any]:
         if not self.active_entry_id or not self.items:
             return {}
-        target = str(self.active_entry_id)
+        target = self.active_entry_id
         for item in self.items:
             if str(item.get("id", "")) == target:
                 return item
@@ -1005,7 +1005,7 @@ class IPState(rx.State):
     @rx.event
     def open_edit_modal(self, row_id: Any) -> None:
         raw_id = "" if row_id is None else str(row_id).strip()
-        target = raw_id or str(self.active_entry_id).strip()
+        target = raw_id or self.active_entry_id.strip()
         for item in self.items:
             if str(item.get("id", "")) == target:
                 self._populate_form(item, mode="edit")
@@ -1014,7 +1014,7 @@ class IPState(rx.State):
     @rx.event
     def open_duplicate_modal(self, row_id: Any) -> None:
         raw_id = "" if row_id is None else str(row_id).strip()
-        target = raw_id or str(self.active_entry_id).strip()
+        target = raw_id or self.active_entry_id.strip()
         for item in self.items:
             if str(item.get("id", "")) == target:
                 self._populate_form(item, mode="add")
@@ -1377,7 +1377,7 @@ class IPState(rx.State):
     @rx.event
     def confirm_delete_entry(self, row_id: Any) -> Any:
         raw_id = "" if row_id is None else str(row_id).strip()
-        target = raw_id or str(self.active_entry_id).strip()
+        target = raw_id or self.active_entry_id.strip()
         for item in self.items:
             if str(item.get("id", "")) == target:
                 if item.get("jenis") == "Fisik":

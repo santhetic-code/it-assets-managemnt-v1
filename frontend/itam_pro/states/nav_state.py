@@ -9,6 +9,29 @@ import reflex as rx
 
 from itam_pro.services.router_utils import get_current_params, get_current_raw_path
 
+DEFAULT_SIDEBAR_COUNTS: dict[str, int] = {
+    "all": 0,
+    "komputer": 0,
+    "laptop": 0,
+    "monitor": 0,
+    "keyboard-mouse": 0,
+    "ssd-hdd": 0,
+    "ram": 0,
+    "ups": 0,
+    "ac": 0,
+    "cctv": 0,
+    "kendaraan": 0,
+    "furnitur": 0,
+    "jaringan": 0,
+    "lainnya": 0,
+}
+
+
+class SidebarCountsState(rx.State):
+    """State ringan khusus angka badge kategori pada Sidebar di semua halaman."""
+
+    sidebar_counts: dict[str, int] = dict(DEFAULT_SIDEBAR_COUNTS)
+
 
 class NavState(rx.State):
     """State untuk drawer navigasi mobile dan deteksi path aktif."""
@@ -103,4 +126,4 @@ class NavState(rx.State):
         )
 
 
-__all__ = ["NavState"]
+__all__ = ["DEFAULT_SIDEBAR_COUNTS", "NavState", "SidebarCountsState"]
