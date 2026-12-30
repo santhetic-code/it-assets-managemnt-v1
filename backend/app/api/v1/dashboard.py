@@ -1,9 +1,10 @@
 """Endpoint Dashboard Asli: agregasi KPI lintas modul secara real-time (B8)."""
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter
+from sqlalchemy import func
 from sqlmodel import col, select
 
 from app.api.v1.assets import _compute_counts_and_summary as compute_asset_summary
@@ -21,6 +22,8 @@ from app.api.v1.power import _build_power_analytics
 from app.core.master_data import CATEGORIES, LOCATIONS
 from app.deps import CurrentUserDep, SessionDep
 from app.models.asset import Asset
+from app.models.audit import AuditLog
+from app.models.base import utcnow
 from app.models.credential import Credential
 from app.models.finance import Purchase
 from app.models.ip_allocation import IPAllocation
@@ -192,6 +195,17 @@ def get_dashboard_overview(
     server_watt_only = sum(a.watt for a in all_assets if (a.kategori or "").lower() == "server")
     server_kw = round(server_watt_only / 1000.0, 2)
     server_kwh_month = round((server_watt_only * 24 * 30) / 1000.0)
+    unlinked_assets_cnt = sum(1 for a in all_assets if a.purchase_item_id is None)
+    since_24h = utcnow() - timedelta(hours=24)
+    failed_logins_24h_cnt = (
+        session.exec(
+            select(func.count(col(AuditLog.id))).where(
+                col(AuditLog.created_at) >= since_24h,
+                func.lower(col(AuditLog.aksi)).in_(("login_gagal", "login gagal")),
+            )
+        ).one()
+        or 0
+    )
 
     kpis_frontend: dict[str, Any] = {
         **kpi,
@@ -213,6 +227,9 @@ def get_dashboard_overview(
         "server_energy_kwh_month": server_kwh_month,
         "maintenance_attention": mnt_sum["terlambat"] + mnt_sum["total_jadwal"],
         "tagihan_segera": fin_sum["jumlah_belum_lunas"],
+        "unlinked_assets": unlinked_assets_cnt,
+        "failed_logins_24h": failed_logins_24h_cnt,
+        "purchase_total_rp": fin_sum["total_pengeluaran"],
     }
 
     # Monthly purchases (6 bulan)
@@ -379,6 +396,7 @@ def get_dashboard_overview(
         asset_by_location=asset_by_location,
         distribusi_lokasi=asset_by_location,
         asset_by_status=asset_sum,
+        purchase_total_rp=fin_sum["total_pengeluaran"],
         monthly_purchases=monthly_purchases,
         ups_loads=ups_loads_fe,
         attention_items=attention_items_fe,

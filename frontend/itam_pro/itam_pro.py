@@ -57,6 +57,7 @@ app.add_page(
     login_page,
     route="/login",
     title="Masuk · ITAM Pro",
+    on_load=AuthState.reset_welcome_state,
 )
 
 app.add_page(

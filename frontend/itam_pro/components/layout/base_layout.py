@@ -11,6 +11,19 @@ from itam_pro.styles import Color, Shadow, Size
 from .sidebar import sidebar, sidebar_content
 from .topbar import topbar
 
+_PAGE_TRANSITION_CSS = """
+@keyframes itamPageFadeIn {
+    from { opacity: 0.72; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+.itam-page-main {
+    animation: itamPageFadeIn 0.18s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+    .itam-page-main { animation: none; }
+}
+"""
+
 
 def _mobile_sidebar_drawer() -> rx.Component:
     """Drawer overlay untuk menampilkan sidebar pada layar <900px."""
@@ -77,10 +90,12 @@ def base_layout(
         _mobile_sidebar_drawer(),
         # Kolom 2: Topbar + Area Konten Utama
         rx.box(
+            rx.el.style(_PAGE_TRANSITION_CSS),
             topbar(breadcrumb=breadcrumb),
             rx.box(
                 content,
                 as_="main",
+                class_name="itam-page-main",
                 style=rx.Style(
                     {
                         "width": "100%",

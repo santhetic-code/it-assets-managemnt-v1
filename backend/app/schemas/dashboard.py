@@ -31,6 +31,7 @@ class DashboardResponse(BaseModel):
     asset_by_location: list[dict[str, Any]]
     distribusi_lokasi: list[dict[str, Any]]
     asset_by_status: dict[str, int]
+    purchase_total_rp: int = 0
     monthly_purchases: list[dict[str, Any]] = []
     ups_loads: list[dict[str, Any]] = []
     attention_items: list[dict[str, Any]] = []

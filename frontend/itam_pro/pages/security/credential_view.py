@@ -7,6 +7,7 @@ from typing import Any
 
 import reflex as rx
 
+from itam_pro.components.feedback import confirm_delete_dialog
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables.data_table import reusable_data_table
 from itam_pro.components.tables.pagination import table_pagination
@@ -445,7 +446,7 @@ def _password_cell(row: dict[str, Any]) -> rx.Component:
 
 
 def _action_buttons(item: dict[str, Any]) -> rx.Component:
-    """Tombol aksi pada baris tabel untuk melihat detail dan salin secret."""
+    """Tombol aksi pada baris tabel untuk melihat detail, ubah, salin secret, dan hapus."""
     crd_id = item.get("id", "")
     has_sec = item.get("secret_ada", False)
     return rx.hstack(
@@ -455,6 +456,13 @@ def _action_buttons(item: dict[str, Any]) -> rx.Component:
             size="1",
             variant="soft",
             on_click=CredentialState.open_detail(item),
+        ),
+        rx.button(
+            rx.icon(tag="pencil", size=14),
+            size="1",
+            variant="ghost",
+            title="Ubah Kredensial",
+            on_click=CredentialState.open_edit_modal(item),
         ),
         rx.cond(
             has_sec,
@@ -467,7 +475,15 @@ def _action_buttons(item: dict[str, Any]) -> rx.Component:
             ),
             rx.fragment(),
         ),
-        spacing="2",
+        rx.button(
+            rx.icon(tag="trash-2", size=14),
+            size="1",
+            variant="ghost",
+            color_scheme="red",
+            title="Hapus Kredensial",
+            on_click=CredentialState.confirm_delete_credential(item),
+        ),
+        spacing="1",
         align="center",
     )
 
@@ -722,7 +738,26 @@ def _detail_drawer() -> rx.Component:
                             font_size=FontSize.XS,
                             color=Color.MUTED,
                         ),
-                        justify="start",
+                        rx.hstack(
+                            rx.button(
+                                rx.icon(tag="pencil", size=14),
+                                "Ubah",
+                                size="1",
+                                variant="soft",
+                                on_click=CredentialState.open_edit_selected,
+                            ),
+                            rx.button(
+                                rx.icon(tag="trash-2", size=14),
+                                "Hapus",
+                                size="1",
+                                variant="soft",
+                                color_scheme="red",
+                                on_click=CredentialState.confirm_delete_selected,
+                            ),
+                            spacing="2",
+                        ),
+                        justify="between",
+                        align="center",
                         width="100%",
                     ),
                     spacing="4",
@@ -875,7 +910,11 @@ def _dynamic_form_modal() -> rx.Component:
                 rx.hstack(
                     rx.vstack(
                         rx.heading(
-                            "Tambah Kredensial",
+                            rx.cond(
+                                CredentialState.form_mode == "edit",
+                                "Ubah Kredensial",
+                                "Tambah Kredensial",
+                            ),
                             font_size="20px",
                             font_weight=FontWeight.EXTRABOLD,
                             color=Color.TEXT,
@@ -1560,7 +1599,7 @@ def credential_view_page() -> rx.Component:
             "width": "145px",
         },
         {"key": "akses_label", "header": "AKSES", "render_type": "text", "width": "150px"},
-        {"header": "AKSI", "accessor": lambda row: _action_buttons(row), "width": "110px"},
+        {"header": "AKSI", "accessor": lambda row: _action_buttons(row), "width": "175px"},
     ]
 
     return base_layout(
@@ -1608,6 +1647,17 @@ def credential_view_page() -> rx.Component:
             _reveal_modal(),
             _dynamic_form_modal(),
             _access_rules_modal(),
+            confirm_delete_dialog(
+                is_open=CredentialState.delete_dialog_open,
+                title="Hapus Kredensial",
+                description=(
+                    "Apakah Anda yakin ingin menghapus kredensial "
+                    f"'{CredentialState.delete_target_label}'?"
+                ),
+                error_message=CredentialState.delete_error,
+                on_confirm=CredentialState.execute_delete_credential,
+                on_cancel=CredentialState.cancel_delete_credential,
+            ),
             spacing="0",
             width="100%",
         ),

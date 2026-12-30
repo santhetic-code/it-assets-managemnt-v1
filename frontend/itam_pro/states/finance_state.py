@@ -3,6 +3,7 @@ State Manajemen Finansial (Pembelian, Invoice, Tagihan Berulang) ITAM Pro (Tahap
 Dioptimalkan dengan @rx.var(cache=True), filter guards, dan parser nominal Rupiah yang aman.
 """
 
+import asyncio
 import csv
 import io
 import math
@@ -418,8 +419,9 @@ class FinanceState(rx.State):
     asset_form_harga_display: str = ""
     asset_form_tanggal_display: str = ""
 
-    # Modal + Catat Pembelian
+    # Modal + Catat / Ubah Pembelian & Konfirmasi Hapus
     is_add_purchase_modal_open: bool = False
+    edit_purchase_id: str = ""
     new_purchase_tanggal: str = ""
     new_purchase_produk: str = ""
     new_purchase_harga: str = ""
@@ -429,6 +431,11 @@ class FinanceState(rx.State):
     new_purchase_pembeli: str = "Ridho"
     new_purchase_status: str = "Belum didaftarkan"
     new_purchase_error: str = ""
+
+    is_delete_purchase_open: bool = False
+    delete_purchase_id: str = ""
+    delete_purchase_label: str = ""
+    delete_purchase_error: str = ""
 
     # Modal Import CSV Pembelian
     is_import_modal_open: bool = False
@@ -671,10 +678,20 @@ class FinanceState(rx.State):
         search_params = (
             {"search": self.search_query.strip()} if self.search_query.strip() else {}
         )
-        res = await api_client.get_purchases(
-            search_params,
-            page=1,
-            page_size=100,
+
+        async def _fetch_bills_safe() -> dict[str, Any] | None:
+            try:
+                return await api_client.get_bills({}, page=1, page_size=50)
+            except Exception:
+                return None
+
+        res, bills_res = await asyncio.gather(
+            api_client.get_purchases(
+                search_params,
+                page=1,
+                page_size=100,
+            ),
+            _fetch_bills_safe(),
         )
         raw_items = list(res.get("items") or [])
         total_backend = _parse_int_safe(res.get("total", len(raw_items)))
@@ -742,14 +759,11 @@ class FinanceState(rx.State):
 
         # Ambil tagihan berulang terdekat dari modul Tagihan Berulang backend
         nearest_name, nearest_note = ("Belum ada tagihan", "tidak ada tagihan aktif")
-        try:
-            bills_res = await api_client.get_bills({}, page=1, page_size=50)
+        if bills_res is not None:
             norm_bills = [
                 _normalize_bill_item(b, ref) for b in (bills_res.get("items") or [])
             ]
             nearest_name, nearest_note = _compute_nearest_bill(norm_bills, ref)
-        except Exception:
-            pass
 
         belum_cnt = sum(
             1 for x in all_norm if x["aset_status_label"] == "Belum didaftarkan"
@@ -1132,6 +1146,7 @@ class FinanceState(rx.State):
 
     @rx.event
     def open_add_purchase_modal(self) -> None:
+        self.edit_purchase_id = ""
         self.new_purchase_tanggal = date.today().isoformat()
         self.new_purchase_produk = ""
         self.new_purchase_harga = ""
@@ -1144,9 +1159,76 @@ class FinanceState(rx.State):
         self.is_add_purchase_modal_open = True
 
     @rx.event
+    def open_edit_purchase_modal(self, purchase_id: str) -> None:
+        target = next(
+            (p for p in self.purchases if str(p.get("id_pembelian", "")) == purchase_id),
+            None,
+        )
+        if not target:
+            return
+        self.edit_purchase_id = str(target.get("id_pembelian", purchase_id))
+        raw_tgl = str(target.get("tanggal") or "").strip()
+        self.new_purchase_tanggal = raw_tgl[:10] if len(raw_tgl) >= 10 else date.today().isoformat()
+        self.new_purchase_produk = str(target.get("produk") or "")
+        self.new_purchase_harga = str(_parse_int_safe(target.get("harga", 0)))
+        self.new_purchase_pcs = str(max(1, _parse_int_safe(target.get("pcs", 1))))
+        self.new_purchase_toko = str(target.get("nama_toko") or "")
+        self.new_purchase_link = str(target.get("link_marketplace") or "")
+        self.new_purchase_pembeli = str(target.get("dibeli_oleh") or "Ridho")
+        self.new_purchase_status = (
+            "Habis pakai · tidak perlu aset"
+            if str(target.get("aset_status") or "") == "Bukan aset"
+            else "Belum didaftarkan"
+        )
+        self.new_purchase_error = ""
+        self.is_add_purchase_modal_open = True
+
+    @rx.event
     def close_add_purchase_modal(self) -> None:
         self.is_add_purchase_modal_open = False
+        self.edit_purchase_id = ""
         self.new_purchase_error = ""
+
+    @rx.event
+    def confirm_delete_purchase(self, purchase_id: str) -> None:
+        target = next(
+            (
+                p
+                for p in [*self.purchases, *self.bills]
+                if str(p.get("id_pembelian") or p.get("id") or "") == purchase_id
+            ),
+            None,
+        )
+        self.delete_purchase_id = purchase_id
+        self.delete_purchase_label = (
+            str(target.get("produk") or target.get("nama") or purchase_id)
+            if target
+            else purchase_id
+        )
+        self.delete_purchase_error = ""
+        self.is_delete_purchase_open = True
+
+    @rx.event
+    def cancel_delete_purchase(self) -> None:
+        self.is_delete_purchase_open = False
+        self.delete_purchase_id = ""
+        self.delete_purchase_label = ""
+        self.delete_purchase_error = ""
+
+    @rx.event
+    async def execute_delete_purchase(self) -> None:
+        if not self.delete_purchase_id:
+            return
+        try:
+            await api_client.delete_purchase(self.delete_purchase_id)
+        except Exception as exc:
+            self.delete_purchase_error = str(exc) or "Gagal menghapus catatan."
+            return
+        self.is_delete_purchase_open = False
+        self.delete_purchase_id = ""
+        self.delete_purchase_label = ""
+        self.delete_purchase_error = ""
+        await self._refetch()
 
     @rx.event
     def set_new_purchase_tanggal(self, val: str) -> None:
@@ -1195,58 +1277,57 @@ class FinanceState(rx.State):
         try:
             if link_val:
                 parse_marketplace_domain(link_val)
+            is_edit = bool(self.edit_purchase_id)
             if USE_MOCK:
-                action_create_purchase(
-                    {
-                        "tanggal": self.new_purchase_tanggal
-                        or date.today().isoformat(),
-                        "produk": self.new_purchase_produk.strip(),
-                        "harga": harga,
-                        "pcs": pcs,
-                        "nama_toko": self.new_purchase_toko.strip() or "Offline",
-                        "link_marketplace": link_val,
-                        "dibeli_oleh": self.new_purchase_pembeli.strip() or "Ridho",
-                        "aset_status": (
-                            "Bukan aset"
-                            if self.new_purchase_status
-                            == "Habis pakai · tidak perlu aset"
-                            else "Belum didaftarkan"
-                        ),
-                    }
-                )
+                mock_payload = {
+                    "tanggal": self.new_purchase_tanggal or date.today().isoformat(),
+                    "produk": self.new_purchase_produk.strip(),
+                    "harga": harga,
+                    "pcs": pcs,
+                    "nama_toko": self.new_purchase_toko.strip() or "Offline",
+                    "link_marketplace": link_val,
+                    "dibeli_oleh": self.new_purchase_pembeli.strip() or "Ridho",
+                    "aset_status": (
+                        "Bukan aset"
+                        if self.new_purchase_status == "Habis pakai · tidak perlu aset"
+                        else "Belum didaftarkan"
+                    ),
+                }
+                if is_edit:
+                    await api_client.update_purchase(self.edit_purchase_id, mock_payload)
+                else:
+                    action_create_purchase(mock_payload)
             else:
-                await api_client.request(
-                    "POST",
-                    "/api/v1/purchases",
-                    json_data={
-                        "nama_item": self.new_purchase_produk.strip(),
-                        "kategori": "Hardware",
-                        "jenis_transaksi": "Pembelian",
-                        "vendor": self.new_purchase_toko.strip() or "Offline",
-                        "lokasi": "Head Office (Office Blok 14)",
-                        "jumlah": pcs,
-                        "satuan": "pcs",
-                        "harga_satuan": harga,
-                        "total_harga": harga * pcs,
-                        "tanggal_beli": self.new_purchase_tanggal
-                        or date.today().isoformat(),
-                        "status": "Lunas",
-                        "is_recurring": False,
-                        "id_aset": (
-                            "BUKAN-ASET"
-                            if self.new_purchase_status
-                            == "Habis pakai · tidak perlu aset"
-                            else None
-                        ),
-                        "penanggung_jawab": self.new_purchase_pembeli.strip()
-                        or "Ridho",
-                        "keterangan": link_val,
-                    },
-                )
+                api_payload = {
+                    "nama_item": self.new_purchase_produk.strip(),
+                    "kategori": "Hardware",
+                    "jenis_transaksi": "Pembelian",
+                    "vendor": self.new_purchase_toko.strip() or "Offline",
+                    "lokasi": "Head Office (Office Blok 14)",
+                    "jumlah": pcs,
+                    "satuan": "pcs",
+                    "harga_satuan": harga,
+                    "total_harga": harga * pcs,
+                    "tanggal_beli": self.new_purchase_tanggal or date.today().isoformat(),
+                    "status": "Lunas",
+                    "is_recurring": False,
+                    "id_aset": (
+                        "BUKAN-ASET"
+                        if self.new_purchase_status == "Habis pakai · tidak perlu aset"
+                        else None
+                    ),
+                    "penanggung_jawab": self.new_purchase_pembeli.strip() or "Ridho",
+                    "keterangan": link_val,
+                }
+                if is_edit:
+                    await api_client.update_purchase(self.edit_purchase_id, api_payload)
+                else:
+                    await api_client.create_purchase(api_payload)
         except Exception as exc:
             self.new_purchase_error = str(exc)
             return
         self.is_add_purchase_modal_open = False
+        self.edit_purchase_id = ""
         self.page = 1
         await self.fetch_purchases()
 
@@ -1268,7 +1349,42 @@ class FinanceState(rx.State):
     async def submit_import_csv(self) -> None:
         self.import_error = ""
         self.import_success = ""
-        imported, errs = action_import_purchases(self.import_csv_text)
+        if USE_MOCK:
+            imported, errs = action_import_purchases(self.import_csv_text)
+        else:
+            imported = 0
+            errs: list[str] = []
+            reader = csv.DictReader(io.StringIO(self.import_csv_text.strip()))
+            for idx, row in enumerate(reader, start=2):
+                norm = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+                produk = norm.get("produk") or norm.get("nama_item") or ""
+                harga = _parse_int_safe(norm.get("harga") or norm.get("harga_satuan") or 0)
+                pcs = max(1, _parse_int_safe(norm.get("pcs") or norm.get("jumlah") or 1))
+                if not produk or harga <= 0:
+                    errs.append(f"Baris {idx}: produk & harga wajib valid")
+                    continue
+                try:
+                    await api_client.create_purchase(
+                        {
+                            "nama_item": produk,
+                            "kategori": "Hardware",
+                            "jenis_transaksi": "Pembelian",
+                            "vendor": norm.get("toko") or norm.get("vendor") or "Offline",
+                            "lokasi": "Head Office (Office Blok 14)",
+                            "jumlah": pcs,
+                            "satuan": "pcs",
+                            "harga_satuan": harga,
+                            "total_harga": harga * pcs,
+                            "tanggal_beli": norm.get("tanggal") or date.today().isoformat(),
+                            "status": "Lunas",
+                            "is_recurring": False,
+                            "penanggung_jawab": norm.get("dibeli oleh") or "Ridho",
+                            "keterangan": norm.get("link marketplace") or "",
+                        }
+                    )
+                    imported += 1
+                except Exception as exc:
+                    errs.append(f"Baris {idx}: {exc}")
         if errs:
             self.import_error = " · ".join(errs[:3])
         if imported > 0:

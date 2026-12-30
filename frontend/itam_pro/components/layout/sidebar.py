@@ -42,6 +42,68 @@ _SIDEBAR_SCROLL_CSS = f"""
 """
 
 
+_SIDEBAR_SCROLL_RESTORE_JS = """
+(function () {
+  var KEY = "itam_sidebar_scroll_top";
+  function getSaved() {
+    if (typeof window.__itamSidebarScrollTop === "number") {
+      return window.__itamSidebarScrollTop;
+    }
+    try {
+      var s = sessionStorage.getItem(KEY);
+      return s ? parseInt(s, 10) || 0 : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+  function saveVal(val) {
+    window.__itamSidebarScrollTop = val;
+    try {
+      sessionStorage.setItem(KEY, String(val));
+    } catch (e) {}
+  }
+  function bindAndRestore() {
+    var el = document.getElementById("itam-desktop-sidebar-scroll");
+    if (!el) return;
+    if (!el.__itamScrollBound) {
+      el.__itamScrollBound = true;
+      var saved = getSaved();
+      var restoring = saved > 0;
+      function stopRestore() { restoring = false; }
+      if (restoring) {
+        el.scrollTop = saved;
+        requestAnimationFrame(function () {
+          if (restoring) el.scrollTop = saved;
+          requestAnimationFrame(function () {
+            if (restoring) el.scrollTop = saved;
+            restoring = false;
+          });
+        });
+      }
+      el.addEventListener("wheel", stopRestore, { passive: true });
+      el.addEventListener("touchstart", stopRestore, { passive: true });
+      el.addEventListener("pointerdown", stopRestore, { passive: true });
+      el.addEventListener("scroll", function () {
+        if (!restoring) saveVal(el.scrollTop);
+      }, { passive: true });
+      el.addEventListener("mousedown", function () {
+        saveVal(el.scrollTop);
+      }, { passive: true });
+      el.addEventListener("click", function () {
+        saveVal(el.scrollTop);
+      }, { passive: true });
+    }
+  }
+  if (!window.__itamSidebarScrollGuard) {
+    window.__itamSidebarScrollGuard = true;
+    var mo = new MutationObserver(bindAndRestore);
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  bindAndRestore();
+})();
+"""
+
+
 def _nav_link_item(
     label: str,
     href: str,
@@ -104,6 +166,7 @@ def _nav_link_item(
         ),
         href=href,
         underline="none",
+        custom_attrs={"prefetch": "intent"},
         style=rx.Style(
             {
                 "width": "100%",
@@ -155,12 +218,126 @@ def _sidebar_group(title: str, *items: rx.Component) -> rx.Component:
     )
 
 
+def _collapsible_sidebar_group(
+    title: str,
+    is_expanded: Any,
+    on_toggle: Any,
+    top_items: list[rx.Component],
+    collapsible_items: list[rx.Component],
+    max_height_px: str = "340px",
+    badge_count: Any | None = None,
+) -> rx.Component:
+    """Grup menu sidebar yang sub-itemnya dapat disembunyikan/ditampilkan secara halus."""
+    return rx.vstack(
+        rx.el.button(
+            rx.hstack(
+                rx.text(
+                    title.upper(),
+                    font_size=FontSize.GROUP_LABEL,
+                    font_weight=FontWeight.BOLD,
+                    color=Color.SIDEBAR_MUTED,
+                    letter_spacing="0.08em",
+                ),
+                rx.hstack(
+                    rx.text(
+                        badge_count,
+                        font_size=FontSize.GROUP_LABEL,
+                        font_weight=FontWeight.BOLD,
+                        color=Color.SIDEBAR_MUTED,
+                        style=rx.Style(
+                            {
+                                "padding": "1px 7px",
+                                "border_radius": Radius.FULL,
+                                "background_color": Color.SIDEBAR_BADGE_BG,
+                            }
+                        ),
+                    )
+                    if badge_count is not None
+                    else rx.fragment(),
+                    rx.icon(
+                        tag="chevron-down",
+                        size=14,
+                        color=Color.SIDEBAR_MUTED,
+                        style=rx.Style(
+                            {
+                                "transform": rx.cond(
+                                    is_expanded, "rotate(0deg)", "rotate(-90deg)"
+                                ),
+                                "transition": "transform 0.22s ease",
+                            }
+                        ),
+                    ),
+                    spacing="2",
+                    align="center",
+                ),
+                width="100%",
+                justify="between",
+                align="center",
+            ),
+            type="button",
+            title=rx.cond(
+                is_expanded,
+                f"Sembunyikan menu {title}",
+                f"Tampilkan menu {title}",
+            ),
+            aria_expanded=is_expanded,
+            on_click=on_toggle,
+            style=rx.Style(
+                {
+                    "width": "100%",
+                    "padding": "4px 12px",
+                    "background": "transparent",
+                    "border": "none",
+                    "border_radius": Radius.CONTROL,
+                    "cursor": "pointer",
+                    "font_family": FONT_FAMILY,
+                    "transition": "background-color 0.15s ease",
+                }
+            ),
+            _hover=rx.Style({"background_color": Color.SIDEBAR_HOVER}),
+        ),
+        rx.vstack(*top_items, spacing="1", width="100%", margin_top="8px")
+        if top_items
+        else rx.fragment(),
+        rx.box(
+            rx.vstack(*collapsible_items, spacing="1", width="100%"),
+            style=rx.Style(
+                {
+                    "width": "100%",
+                    "overflow": "hidden",
+                    "margin_top": rx.cond(
+                        is_expanded, "4px" if top_items else "8px", "0px"
+                    ),
+                    "max_height": rx.cond(is_expanded, max_height_px, "0px"),
+                    "opacity": rx.cond(is_expanded, "1", "0"),
+                    "pointer_events": rx.cond(is_expanded, "auto", "none"),
+                    "transition": (
+                        "max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1), "
+                        "opacity 0.2s ease, "
+                        "margin-top 0.22s ease"
+                    ),
+                    "@media (prefers-reduced-motion: reduce)": {
+                        "transition": "none",
+                    },
+                }
+            ),
+        ),
+        spacing="0",
+        align="start",
+        width="100%",
+    )
+
+
 def sidebar_content(is_mobile: bool = False) -> rx.Component:
     """Isi navigasi sidebar 7 grup menu."""
     pinned_categories = get_pinned_categories()
+    scroll_box_props: dict[str, Any] = {}
+    if not is_mobile:
+        scroll_box_props["id"] = "itam-desktop-sidebar-scroll"
 
     return rx.vstack(
         rx.el.style(_SIDEBAR_SCROLL_CSS),
+        rx.script(_SIDEBAR_SCROLL_RESTORE_JS) if not is_mobile else rx.fragment(),
         # Header Brand Logo (Ikon cube 'box' + subjudul 'IT Assets Management')
         rx.hstack(
             rx.center(
@@ -200,16 +377,20 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                 "Overview",
                 _nav_link_item("Dashboard", "/dashboard", "layout-dashboard", is_mobile=is_mobile),
             ),
-            _sidebar_group(
+            _collapsible_sidebar_group(
                 "Inventory",
-                _nav_link_item(
-                    "Semua Aset",
-                    "/assets",
-                    "layout-grid",
-                    badge_count=SidebarCountsState.sidebar_counts["all"],
-                    is_mobile=is_mobile,
-                ),
-                *[
+                is_expanded=NavState.inventory_expanded,
+                on_toggle=NavState.toggle_inventory_menu,
+                top_items=[
+                    _nav_link_item(
+                        "Semua Aset",
+                        "/assets",
+                        "layout-grid",
+                        badge_count=SidebarCountsState.sidebar_counts["all"],
+                        is_mobile=is_mobile,
+                    ),
+                ],
+                collapsible_items=[
                     _nav_link_item(
                         cfg["name"],
                         f"/assets?category={cfg['slug']}",
@@ -220,10 +401,14 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                     )
                     for cfg in pinned_categories[:7]  # 7 menu pertama (IT)
                 ],
+                max_height_px="420px",
             ),
-            _sidebar_group(
+            _collapsible_sidebar_group(
                 "Aset Umum & Fasilitas",
-                *[
+                is_expanded=NavState.general_assets_expanded,
+                on_toggle=NavState.toggle_general_assets_menu,
+                top_items=[],
+                collapsible_items=[
                     _nav_link_item(
                         cfg["name"],
                         f"/assets?category={cfg['slug']}",
@@ -234,6 +419,8 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
                     )
                     for cfg in pinned_categories[7:]  # Sisa menu (AC, CCTV, dll)
                 ],
+                max_height_px="360px",
+                badge_count=SidebarCountsState.general_assets_total,
             ),
             _sidebar_group(
                 "Infrastructure",
@@ -284,6 +471,7 @@ def sidebar_content(is_mobile: bool = False) -> rx.Component:
             padding="12px",
             class_name="itam-sidebar-scroll",
             style=rx.Style({"overflow_y": "auto", "overflow_x": "hidden", "flex": "1"}),
+            **scroll_box_props,
         ),
         spacing="0",
         width=Size.SIDEBAR_W,

@@ -199,6 +199,7 @@ def _normalize_dashboard_activity(act: dict[str, Any]) -> ActivityItem | None:
 
 class DashboardState(rx.State):
     is_loading: bool = False
+    _prefetched_from_login: bool = False
     kpi_cards: list[KPICardItem] = []
     monthly_purchases: list[dict[str, Any]] = []
     purchase_subtitle: str = "Juta rupiah · total 6 bulan Rp 0 jt"
@@ -234,6 +235,9 @@ class DashboardState(rx.State):
     @rx.event
     async def load_dashboard(self) -> None:
         """Muat ringkasan data dashboard secara dinamis (mock & live backend)."""
+        if self._prefetched_from_login:
+            self._prefetched_from_login = False
+            return
         self.is_loading = True
         data = await api_client.get_dashboard_summary()
         kpis = dict(data.get("kpis") or {})
@@ -254,13 +258,17 @@ class DashboardState(rx.State):
         energy_kwh = round(float(kpis.get("server_energy_kwh_month", 0) or 0))
         failed_24h = _safe_int(kpis.get("failed_logins_24h", 0))
         unlinked_assets = _safe_int(kpis.get("unlinked_assets", 0))
-        total_purchase_rp = _safe_int(data.get("purchase_total_rp", 0))
+        total_purchase_rp = _safe_int(
+            data.get("purchase_total_rp", kpis.get("purchase_total_rp", 0))
+        )
 
         # Lengkapi metrik yang belum disediakan endpoint /api/v1/dashboard/summary saat live backend
         if not USE_MOCK:
             need_unlinked = "unlinked_assets" not in kpis
             need_failed = "failed_logins_24h" not in kpis
-            need_purchase_total = total_purchase_rp <= 0
+            need_purchase_total = (
+                "purchase_total_rp" not in data and "purchase_total_rp" not in kpis
+            )
 
             tasks: dict[str, Any] = {}
             if need_unlinked:

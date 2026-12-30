@@ -1,5 +1,6 @@
 """State Controller untuk Halaman Pengaturan Akun (/account-settings)."""
 
+import asyncio
 import secrets
 from typing import Any
 
@@ -60,8 +61,16 @@ class AccountState(rx.State):
     session_msg: str = ""
     recent_account_activities: list[dict[str, str]] = []
 
-    # Modal tambah pengguna & feedback manajemen pengguna
+    # Modal tambah/ubah/hapus pengguna & feedback manajemen pengguna
     is_add_user_modal_open: bool = False
+    is_edit_user_modal_open: bool = False
+    edit_user_username: str = ""
+    edit_user_fullname: str = ""
+    edit_user_role: str = "Member"
+    edit_user_error: str = ""
+    is_delete_user_dialog_open: bool = False
+    delete_user_target: str = ""
+    delete_user_error: str = ""
     user_action_msg: str = ""
 
     # --- COMPUTED VARS: LIVE PASSWORD VALIDATION & METER 4 SEGMEN ---
@@ -158,35 +167,8 @@ class AccountState(rx.State):
 
     # --- HELPERS & LIFECYCLE ---
 
-    async def _refresh_sessions_and_activities(self, username: str) -> None:
-        """Muat sesi aktif (mock berlabel Contoh) dan 3 aktivitas akun terbaru dari Audit Log."""
-        # TODO(backend): ganti dengan endpoint GET /api/v1/auth/sessions saat tersedia.
+    def _apply_sessions_and_activities(self, username: str, res: dict[str, Any]) -> None:
         self.active_sessions = get_mock_active_sessions(username)
-
-        if USE_MOCK:
-            res = query_audit_logs(
-                filters={
-                    "pelaku": username,
-                    "hide_login_success": "false",
-                    "group": "false",
-                },
-                page=1,
-                page_size=3,
-            )
-        else:
-            try:
-                res = await api_client.get_audit_logs(
-                    filters={
-                        "pelaku": username,
-                        "hide_login_success": "false",
-                        "group": "false",
-                    },
-                    page=1,
-                    page_size=3,
-                )
-            except Exception:
-                res = {"items": []}
-
         items = res.get("items", [])
         activities: list[dict[str, str]] = []
         last_login = ""
@@ -211,62 +193,74 @@ class AccountState(rx.State):
             str(items[0].get("waktu_wib", "—")) if items else "—"
         )
 
-    @rx.event
-    async def load_page(self) -> None:
-        params = get_current_params(self.router)
-        tab = str(params.get("tab", "akun"))
-        auth = await self.get_state(AuthState)
-        role = auth.current_user.get("role", "Administrator")
-        if tab == "pengguna" and role != "Administrator":
-            tab = "akun"
-        uname = str(auth.current_user.get("username") or "admin").lower()
-        self.active_tab = tab
-        self.current_username = uname
-        self.full_name_input = str(auth.current_user.get("full_name", "Admin IT"))
-        self.profile_msg = ""
-        self.profile_error = ""
-        self.pwd_msg = ""
-        self.pwd_error = ""
-        self.session_msg = ""
-        self.user_action_msg = ""
-        await self._refresh_sessions_and_activities(uname)
-        await self._refresh_users()
+    async def _fetch_account_activities(self, username: str) -> dict[str, Any]:
+        if USE_MOCK:
+            return query_audit_logs(
+                filters={
+                    "pelaku": username,
+                    "hide_login_success": "false",
+                    "group": "false",
+                },
+                page=1,
+                page_size=3,
+            )
+        try:
+            return await api_client.get_audit_logs(
+                filters={
+                    "pelaku": username,
+                    "hide_login_success": "false",
+                    "group": "false",
+                },
+                page=1,
+                page_size=3,
+            )
+        except Exception:
+            return {"items": []}
 
-    async def _refresh_users(self) -> None:
-        if not USE_MOCK:
-            try:
-                res = await api_client.get_users(page=1, page_size=50)
-                items = list(res.get("items", []))
-                rows_api: list[dict[str, Any]] = []
-                for u in items:
-                    uname = str(u.get("username", ""))
-                    status_str = str(
-                        u.get("status")
-                        or ("Aktif" if u.get("is_active", True) else "Nonaktif")
-                    )
-                    role_str = str(u.get("role", "Member"))
-                    rows_api.append(
-                        {
-                            "id": str(u.get("id", uname)),
-                            "username": uname,
-                            "full_name": str(u.get("full_name", "")),
-                            "role": role_str,
-                            "role_variant": (
-                                "info" if role_str == "Administrator" else "neutral"
-                            ),
-                            "status": status_str,
-                            "status_variant": (
-                                "success" if status_str == "Aktif" else "neutral"
-                            ),
-                            "toggle_label": (
-                                "Nonaktifkan" if status_str == "Aktif" else "Aktifkan"
-                            ),
-                        }
-                    )
-                self.users_list = rows_api
-                return
-            except Exception:
-                pass
+    async def _refresh_sessions_and_activities(self, username: str) -> None:
+        """Muat sesi aktif (mock berlabel Contoh) dan 3 aktivitas akun terbaru dari Audit Log."""
+        res = await self._fetch_account_activities(username)
+        self._apply_sessions_and_activities(username, res)
+
+    async def _fetch_users_raw(self) -> dict[str, Any] | None:
+        if USE_MOCK:
+            return None
+        try:
+            return await api_client.get_users(page=1, page_size=50)
+        except Exception:
+            return None
+
+    def _apply_users_list(self, api_res: dict[str, Any] | None) -> None:
+        if api_res is not None:
+            items = list(api_res.get("items", []))
+            rows_api: list[dict[str, Any]] = []
+            for u in items:
+                uname = str(u.get("username", ""))
+                status_str = str(
+                    u.get("status")
+                    or ("Aktif" if u.get("is_active", True) else "Nonaktif")
+                )
+                role_str = str(u.get("role", "Member"))
+                rows_api.append(
+                    {
+                        "id": str(u.get("id", uname)),
+                        "username": uname,
+                        "full_name": str(u.get("full_name", "")),
+                        "role": role_str,
+                        "role_variant": (
+                            "info" if role_str == "Administrator" else "neutral"
+                        ),
+                        "status": status_str,
+                        "status_variant": (
+                            "success" if status_str == "Aktif" else "neutral"
+                        ),
+                        "toggle_label": (
+                            "Nonaktifkan" if status_str == "Aktif" else "Aktifkan"
+                        ),
+                    }
+                )
+            self.users_list = rows_api
+            return
 
         rows: list[dict[str, Any]] = []
         for uname, rec in MOCK_USERS.items():
@@ -290,6 +284,35 @@ class AccountState(rx.State):
         self.users_list = rows
 
     @rx.event
+    async def load_page(self) -> None:
+        params = get_current_params(self.router)
+        tab = str(params.get("tab", "akun"))
+        auth = await self.get_state(AuthState)
+        role = auth.current_user.get("role", "Administrator")
+        if tab == "pengguna" and role != "Administrator":
+            tab = "akun"
+        uname = str(auth.current_user.get("username") or "admin").lower()
+        self.active_tab = tab
+        self.current_username = uname
+        self.full_name_input = str(auth.current_user.get("full_name", "Admin IT"))
+        self.profile_msg = ""
+        self.profile_error = ""
+        self.pwd_msg = ""
+        self.pwd_error = ""
+        self.session_msg = ""
+        self.user_action_msg = ""
+        activities_res, users_res = await asyncio.gather(
+            self._fetch_account_activities(uname),
+            self._fetch_users_raw(),
+        )
+        self._apply_sessions_and_activities(uname, activities_res)
+        self._apply_users_list(users_res)
+
+    async def _refresh_users(self) -> None:
+        users_res = await self._fetch_users_raw()
+        self._apply_users_list(users_res)
+
+    @rx.event
     def set_tab(self, tab: str) -> Any:
         self.active_tab = tab
         return rx.redirect(f"/account-settings?tab={tab}")
@@ -307,11 +330,19 @@ class AccountState(rx.State):
             return
         auth = await self.get_state(AuthState)
         uname = str(auth.current_user.get("username", "admin")).lower()
-        if uname in MOCK_USERS:
+        if not USE_MOCK and auth.is_admin:
+            try:
+                await api_client.update_user(uname, {"full_name": cleaned})
+            except Exception as exc:
+                self.profile_error = str(exc) or "Gagal memperbarui profil."
+                self.profile_msg = ""
+                return
+        elif uname in MOCK_USERS:
             MOCK_USERS[uname]["user"]["full_name"] = cleaned
-        auth.current_user["full_name"] = cleaned
+        auth.current_user = {**auth.current_user, "full_name": cleaned}
         self.profile_error = ""
         self.profile_msg = "Nama lengkap berhasil diperbarui."
+        await self._refresh_users()
 
     @rx.event
     def set_current_password(self, val: str) -> None:
@@ -383,6 +414,32 @@ class AccountState(rx.State):
         if auth.current_user.get("role") != "Administrator":
             self.user_form_error = "Hanya Administrator yang dapat mengubah status pengguna."
             return
+        if not USE_MOCK:
+            target_row = next(
+                (u for u in self.users_list if str(u.get("username", "")) == username),
+                None,
+            )
+            cur_active = (
+                str(target_row.get("status", "Aktif")).lower() == "aktif"
+                if target_row
+                else True
+            )
+            new_active = not cur_active
+            try:
+                await api_client.update_user(username, {"is_active": new_active})
+            except Exception as exc:
+                self.user_form_error = str(exc) or "Gagal mengubah status pengguna."
+                self.user_action_msg = ""
+                return
+            self.user_form_error = ""
+            self.user_action_msg = (
+                f"Akun '{username}' berhasil diaktifkan."
+                if new_active
+                else f"Akun '{username}' berhasil dinonaktifkan."
+            )
+            await self._refresh_users()
+            return
+
         ok, msg = toggle_mock_user_active(username)
         if not ok:
             self.user_form_error = msg
@@ -397,6 +454,125 @@ class AccountState(rx.State):
         record_audit_event(actor, action_name, username, msg, modul="Pengguna")
         self.user_form_error = ""
         self.user_action_msg = msg
+        await self._refresh_users()
+
+    @rx.event
+    def open_edit_user_modal(self, username: str) -> None:
+        target = next(
+            (u for u in self.users_list if str(u.get("username", "")) == username),
+            None,
+        )
+        if not target:
+            return
+        self.edit_user_username = str(target.get("username", username))
+        self.edit_user_fullname = str(target.get("full_name", ""))
+        self.edit_user_role = str(target.get("role", "Member"))
+        self.edit_user_error = ""
+        self.is_edit_user_modal_open = True
+
+    @rx.event
+    def close_edit_user_modal(self) -> None:
+        self.is_edit_user_modal_open = False
+        self.edit_user_error = ""
+
+    @rx.event
+    def set_edit_user_fullname(self, val: str) -> None:
+        self.edit_user_fullname = val
+
+    @rx.event
+    def set_edit_user_role(self, val: str) -> None:
+        self.edit_user_role = val
+
+    @rx.event
+    async def submit_edit_user(self) -> None:
+        auth = await self.get_state(AuthState)
+        if auth.current_user.get("role") != "Administrator":
+            self.edit_user_error = "Hanya Administrator yang dapat mengubah pengguna."
+            return
+        fname = self.edit_user_fullname.strip()
+        if not fname or len(fname) > 100:
+            self.edit_user_error = "Nama lengkap wajib diisi (maksimal 100 karakter)."
+            return
+        uname = self.edit_user_username
+        if not USE_MOCK:
+            try:
+                await api_client.update_user(
+                    uname,
+                    {"full_name": fname, "role": self.edit_user_role},
+                )
+            except Exception as exc:
+                self.edit_user_error = str(exc) or "Gagal memperbarui pengguna."
+                return
+        elif uname in MOCK_USERS:
+            MOCK_USERS[uname]["user"]["full_name"] = fname
+            MOCK_USERS[uname]["user"]["role"] = self.edit_user_role
+        if str(auth.current_user.get("username", "")).lower() == uname.lower():
+            auth.current_user = {**auth.current_user, "full_name": fname}
+            self.full_name_input = fname
+        self.is_edit_user_modal_open = False
+        self.edit_user_error = ""
+        self.user_form_error = ""
+        self.user_action_msg = f"Pengguna '{uname}' berhasil diperbarui."
+        await self._refresh_users()
+
+    @rx.event
+    async def admin_reset_password(self, username: str) -> None:
+        auth = await self.get_state(AuthState)
+        if auth.current_user.get("role") != "Administrator":
+            self.edit_user_error = "Hanya Administrator yang dapat mereset password."
+            return
+        temp_pw = f"Tmp-{secrets.token_urlsafe(12)}"
+        if not USE_MOCK:
+            try:
+                await api_client.reset_user_password(username, temp_pw)
+            except Exception as exc:
+                self.edit_user_error = str(exc) or "Gagal mereset password pengguna."
+                return
+        elif username in MOCK_USERS:
+            MOCK_USERS[username]["password"] = temp_pw
+        self.generated_temp_password = temp_pw
+        self.is_edit_user_modal_open = False
+        self.edit_user_error = ""
+        self.user_form_error = ""
+        self.user_action_msg = f"Password akun '{username}' berhasil direset."
+
+    @rx.event
+    def confirm_delete_user(self, username: str) -> None:
+        self.delete_user_target = username
+        self.delete_user_error = ""
+        self.is_delete_user_dialog_open = True
+
+    @rx.event
+    def cancel_delete_user(self) -> None:
+        self.is_delete_user_dialog_open = False
+        self.delete_user_target = ""
+        self.delete_user_error = ""
+
+    @rx.event
+    async def execute_delete_user(self) -> None:
+        auth = await self.get_state(AuthState)
+        if auth.current_user.get("role") != "Administrator":
+            self.delete_user_error = "Hanya Administrator yang dapat menghapus pengguna."
+            return
+        target = self.delete_user_target.strip().lower()
+        if not target:
+            return
+        if target == str(auth.current_user.get("username", "")).lower():
+            self.delete_user_error = "Anda tidak dapat menghapus akun sendiri."
+            return
+        if not USE_MOCK:
+            try:
+                await api_client.delete_user(target)
+            except Exception as exc:
+                self.delete_user_error = str(exc) or "Gagal menghapus pengguna."
+                return
+        else:
+            MOCK_USERS.pop(target, None)
+        self.is_delete_user_dialog_open = False
+        self.delete_user_target = ""
+        self.delete_user_error = ""
+        self.user_form_error = ""
+        self.user_action_msg = f"Akun '{target}' berhasil dihapus."
         await self._refresh_users()
 
     @rx.event

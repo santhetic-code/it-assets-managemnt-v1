@@ -4,6 +4,7 @@ Halaman View Rekap Pembelian & Invoice ITAM Pro (Tahap 9).
 
 import reflex as rx
 
+from itam_pro.components.feedback import confirm_delete_dialog
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables.data_table import reusable_data_table
 from itam_pro.components.tables.pagination import table_pagination
@@ -583,7 +584,11 @@ def _add_purchase_dialog() -> rx.Component:
             rx.box(
                 rx.vstack(
                     rx.heading(
-                        "Catat Pembelian",
+                        rx.cond(
+                            FinanceState.edit_purchase_id != "",
+                            "Ubah Pembelian",
+                            "Catat Pembelian",
+                        ),
                         font_size=FontSize.SUBTITLE,
                         font_weight=FontWeight.EXTRABOLD,
                         color=Color.TEXT,
@@ -719,7 +724,11 @@ def _add_purchase_dialog() -> rx.Component:
                     rx.hstack(
                         secondary_button("Batal", on_click=FinanceState.close_add_purchase_modal),
                         action_primary_button(
-                            "Simpan Pembelian",
+                            rx.cond(
+                                FinanceState.edit_purchase_id != "",
+                                "Simpan Perubahan",
+                                "Simpan Pembelian",
+                            ),
                             on_click=FinanceState.submit_new_purchase,
                         ),
                         width="100%",
@@ -1165,6 +1174,8 @@ def _bills_tab() -> rx.Component:
                 ],
                 on_duplicate_row=FinanceState.open_pay_bill_modal,
                 duplicate_action_label="Tandai Dibayar",
+                on_delete_row=FinanceState.confirm_delete_purchase,
+                show_action_header=True,
                 empty_message="Tidak ada tagihan yang cocok",
                 on_empty_action=FinanceState.reset_filters,
             ),
@@ -1455,9 +1466,10 @@ def purchases_view_page() -> rx.Component:
                                 },
                             ],
                             on_row_click=FinanceState.open_jadikan_aset_modal,
-                            on_edit_row=FinanceState.open_jadikan_aset_modal,
+                            on_edit_row=FinanceState.open_edit_purchase_modal,
                             on_duplicate_row=FinanceState.open_jadikan_aset_modal,
                             duplicate_action_label="Daftarkan sebagai aset",
+                            on_delete_row=FinanceState.confirm_delete_purchase,
                             show_action_header=True,
                         ),
                         _pagination(),
@@ -1470,6 +1482,17 @@ def purchases_view_page() -> rx.Component:
             _add_purchase_dialog(),
             _import_purchase_dialog(),
             _pay_bill_dialog(),
+            confirm_delete_dialog(
+                is_open=FinanceState.is_delete_purchase_open,
+                title="Hapus Data Keuangan",
+                description=(
+                    "Apakah Anda yakin ingin menghapus catatan "
+                    f"'{FinanceState.delete_purchase_label}'?"
+                ),
+                error_message=FinanceState.delete_purchase_error,
+                on_confirm=FinanceState.execute_delete_purchase,
+                on_cancel=FinanceState.cancel_delete_purchase,
+            ),
             spacing="4",
             width="100%",
         ),

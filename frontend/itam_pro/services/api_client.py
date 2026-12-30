@@ -2396,6 +2396,60 @@ class APIClient:
         )
         return True
 
+    async def create_purchase(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Catat pembelian baru di mock atau backend."""
+        if USE_MOCK:
+            return _finance_mock().action_create_purchase(payload)
+        res = await self.request("POST", "/api/v1/purchases", json_data=payload)
+        return res if isinstance(res, dict) else {}
+
+    async def update_purchase(
+        self,
+        purchase_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Perbarui data pembelian/invoice/tagihan."""
+        if USE_MOCK:
+            fm = _finance_mock()
+            target_key = purchase_id.strip()
+            for item in fm.MOCK_PURCHASES:
+                if str(item.get("id_pembelian", "")) == target_key:
+                    item.update(payload)
+                    harga = int(item.get("harga", 0) or 0)
+                    pcs = int(item.get("pcs", 1) or 1)
+                    item["total"] = harga * pcs
+                    return dict(item)
+            return {}
+        res = await self.request(
+            "PUT",
+            f"/api/v1/purchases/{purchase_id}",
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_purchase(self, purchase_id: str) -> bool:
+        """Hapus catatan pembelian/invoice/tagihan."""
+        if USE_MOCK:
+            fm = _finance_mock()
+            target_key = purchase_id.strip()
+            fm.MOCK_PURCHASES[:] = [
+                p
+                for p in fm.MOCK_PURCHASES
+                if str(p.get("id_pembelian", "")) != target_key
+            ]
+            fm.MOCK_INVOICES[:] = [
+                inv
+                for inv in fm.MOCK_INVOICES
+                if str(inv.get("id", "")) != target_key
+                and str(inv.get("no_invoice", "")) != target_key
+            ]
+            fm.MOCK_BILLS[:] = [
+                b for b in fm.MOCK_BILLS if str(b.get("id", "")) != target_key
+            ]
+            return True
+        await self.request("DELETE", f"/api/v1/purchases/{purchase_id}")
+        return True
+
     async def get_maintenance_plans(
         self,
         filters: dict[str, Any],
@@ -2482,6 +2536,54 @@ class APIClient:
             )
         res = await self.request("POST", "/api/v1/maintenance", json_data=payload)
         return res if isinstance(res, dict) else {}
+
+    async def update_maintenance_plan(
+        self,
+        plan_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Perbarui jadwal maintenance di mock atau backend."""
+        if USE_MOCK:
+            mm = _maintenance_mock()
+            target_key = plan_id.strip()
+            for item in mm.MOCK_MAINTENANCE_PLANS:
+                if str(item.get("id", "")) == target_key:
+                    if payload.get("judul") or payload.get("kegiatan"):
+                        item["kegiatan"] = str(
+                            payload.get("judul") or payload.get("kegiatan")
+                        )
+                    if payload.get("jenis_maintenance") or payload.get("jenis"):
+                        item["jenis"] = str(
+                            payload.get("jenis_maintenance") or payload.get("jenis")
+                        )
+                    if payload.get("teknisi") or payload.get("pic"):
+                        item["pic"] = str(payload.get("teknisi") or payload.get("pic"))
+                    if payload.get("tanggal_jadwal"):
+                        item["jadwal_berikutnya"] = str(payload["tanggal_jadwal"])
+                    if payload.get("siklus"):
+                        item["frekuensi"] = str(payload["siklus"])
+                    if payload.get("pelaksana_tipe"):
+                        item["pelaksana_tipe"] = str(payload["pelaksana_tipe"])
+                    return dict(item)
+            return {}
+        res = await self.request(
+            "PUT",
+            f"/api/v1/maintenance/{plan_id}",
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_maintenance_plan(self, plan_id: str) -> bool:
+        """Hapus jadwal/riwayat maintenance di mock atau backend."""
+        if USE_MOCK:
+            mm = _maintenance_mock()
+            target_key = plan_id.strip()
+            mm.MOCK_MAINTENANCE_PLANS[:] = [
+                p for p in mm.MOCK_MAINTENANCE_PLANS if str(p.get("id", "")) != target_key
+            ]
+            return True
+        await self.request("DELETE", f"/api/v1/maintenance/{plan_id}")
+        return True
 
     async def complete_maintenance(
         self,
@@ -2641,6 +2743,76 @@ class APIClient:
             return {"value": "", "expires_in": 0}
         except ServiceUnavailableError:
             return await _credential_mock().reveal_mock_credential(crd_id, field_key, actor)
+
+    async def create_credential(
+        self,
+        payload: dict[str, Any],
+        actor: str = "Administrator",
+    ) -> dict[str, Any]:
+        """Tambah kredensial baru ke mock atau backend."""
+        if USE_MOCK:
+            return _credential_mock().create_mock_credential(payload, actor=actor)
+        res = await self.request("POST", "/api/v1/credentials", json_data=payload)
+        return res if isinstance(res, dict) else {}
+
+    async def update_credential(
+        self,
+        crd_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Perbarui data kredensial di mock atau backend."""
+        if USE_MOCK:
+            cm = _credential_mock()
+            target_key = crd_id.strip()
+            for item in cm.MOCK_CREDENTIALS:
+                if str(item.get("id", "")) == target_key:
+                    if payload.get("nama_layanan") or payload.get("nama"):
+                        val_nama = str(payload.get("nama_layanan") or payload.get("nama"))
+                        item["induk"] = val_nama
+                        item["nama"] = val_nama
+                    if payload.get("target") is not None:
+                        item["target"] = str(payload["target"])
+                    if payload.get("username") is not None:
+                        item["username"] = str(payload["username"])
+                    if payload.get("divisi") is not None:
+                        item["divisi"] = str(payload["divisi"])
+                    if payload.get("catatan") is not None:
+                        item["catatan"] = str(payload["catatan"])
+                    new_sec = str(payload.get("password") or payload.get("secret") or "").strip()
+                    if new_sec:
+                        item["secret"] = new_sec
+                        item["secret_ada"] = True
+                    return dict(item)
+            return {}
+        res = await self.request(
+            "PUT",
+            f"/api/v1/credentials/{crd_id}",
+            json_data=payload,
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def delete_credential(self, crd_id: str) -> bool:
+        """Hapus kredensial di mock atau backend."""
+        if USE_MOCK:
+            cm = _credential_mock()
+            target_key = crd_id.strip()
+            cm.MOCK_CREDENTIALS[:] = [
+                c for c in cm.MOCK_CREDENTIALS if str(c.get("id", "")) != target_key
+            ]
+            return True
+        await self.request("DELETE", f"/api/v1/credentials/{crd_id}")
+        return True
+
+    async def verify_credential_reauth(self, password: str) -> bool:
+        """Verifikasi ulang password akun saat membuka rahasia kredensial."""
+        if USE_MOCK:
+            return len(password.strip()) >= 4
+        res = await self.request(
+            "POST",
+            "/api/v1/credentials/reauth",
+            json_data={"password": password},
+        )
+        return bool(isinstance(res, dict) and res.get("verified", True))
 
     async def get_server_power(
         self,

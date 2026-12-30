@@ -3,6 +3,7 @@
 Dioptimalkan untuk alur Rencana, Jadwal, Riwayat, Kalender, dan Impor CSV AC.
 """
 
+import asyncio
 import csv
 import io
 import re
@@ -352,6 +353,22 @@ class MaintenanceState(rx.State):
     import_ac_preview_rows: list[dict[str, Any]] = []
     import_ac_errors: list[dict[str, Any]] = []
 
+    # --- Modal 4: Detail, Ubah & Hapus Rencana Maintenance ---
+    is_detail_open: bool = False
+    selected_plan: dict[str, Any] = {}
+    is_edit_open: bool = False
+    edit_plan_id: str = ""
+    edit_kegiatan: str = ""
+    edit_jenis: str = "Preventif"
+    edit_pic: str = ""
+    edit_jadwal: str = ""
+    edit_siklus: str = "Bulanan"
+    edit_error: str = ""
+    is_delete_open: bool = False
+    delete_plan_id: str = ""
+    delete_plan_label: str = ""
+    delete_error: str = ""
+
     # --- COMPUTED VARS ---
 
     @rx.var(cache=True)
@@ -601,17 +618,16 @@ class MaintenanceState(rx.State):
         matched = self._filter_catalog_assets_for_plan()
         self.plan_detected_units = len(matched)
 
-    async def _refresh_assets_catalog(self) -> None:
+    async def _fetch_assets_catalog_data(self) -> dict[str, Any]:
         if USE_MOCK:
-            cat = get_mock_maintenance_assets_catalog()
-        else:
-            fetcher = getattr(api_client, "get_maintenance_assets_catalog", None)
-            if callable(fetcher):
-                cat = await fetcher()
-            else:
-                res_assets = await api_client.get_assets(filters={}, page=1, page_size=500)
-                cat = _build_catalog_from_asset_list(list(res_assets.get("items") or []))
+            return get_mock_maintenance_assets_catalog()
+        fetcher = getattr(api_client, "get_maintenance_assets_catalog", None)
+        if callable(fetcher):
+            return await fetcher()
+        res_assets = await api_client.get_assets(filters={}, page=1, page_size=500)
+        return _build_catalog_from_asset_list(list(res_assets.get("items") or []))
 
+    def _apply_assets_catalog(self, cat: dict[str, Any]) -> None:
         self._catalog_assets = list(cat.get("items") or [])
         self.catalog_asset_counts = {
             **_DEFAULT_ASSET_COUNTS,
@@ -621,9 +637,26 @@ class MaintenanceState(rx.State):
         self._catalog_rooms_by_location = dict(cat.get("rooms_by_location") or {})
         self._recalculate_detected_units()
 
+    async def _refresh_assets_catalog(self) -> None:
+        cat = await self._fetch_assets_catalog_data()
+        self._apply_assets_catalog(cat)
+
     async def _fetch_current_tab(self) -> None:
-        await self._refresh_assets_catalog()
-        res = await api_client.get_maintenance_plans({"search": self.search_query}, page_size=50)
+        log_res: dict[str, Any] | None = None
+        if self.active_tab == "riwayat":
+            cat, res, log_res = await asyncio.gather(
+                self._fetch_assets_catalog_data(),
+                api_client.get_maintenance_plans({"search": self.search_query}, page_size=50),
+                api_client.get_maintenance_logs(
+                    {"search": self.history_search_query}, page_size=50
+                ),
+            )
+        else:
+            cat, res = await asyncio.gather(
+                self._fetch_assets_catalog_data(),
+                api_client.get_maintenance_plans({"search": self.search_query}, page_size=50),
+            )
+        self._apply_assets_catalog(cat)
         raw_items = [it for it in (res.get("items") or []) if not bool(it.get("is_history", False))]
         items = [_normalize_plan_item(it) for it in raw_items]
         self.plans = items
@@ -658,10 +691,7 @@ class MaintenanceState(rx.State):
             c_map[kc] = c_map.get(kc, 0) + 1
         self.chip_counts = c_map
 
-        if self.active_tab == "riwayat":
-            log_res = await api_client.get_maintenance_logs(
-                {"search": self.history_search_query}, page_size=50
-            )
+        if log_res is not None:
             raw_logs = log_res.get("items", [])
             self.logs = [
                 {
@@ -1220,3 +1250,145 @@ class MaintenanceState(rx.State):
         self.is_import_ac_open = False
         await self._fetch_current_tab()
         return rx.toast(f"Berhasil mengimpor {imported} rencana AC berdasarkan aset di menu AC.")
+
+    # --- MODAL DETAIL, UBAH, & HAPUS RENCANA MAINTENANCE ---
+
+    @rx.event
+    def open_plan_detail(self, plan: dict[str, Any]) -> None:
+        if not plan:
+            return
+        self.selected_plan = dict(plan)
+        self.is_detail_open = True
+
+    @rx.event
+    def close_plan_detail(self) -> None:
+        self.is_detail_open = False
+
+    @rx.event
+    def open_edit_plan(self, plan: dict[str, Any]) -> None:
+        if not plan:
+            return
+        self.is_detail_open = False
+        self.edit_plan_id = str(plan.get("id") or "")
+        self.edit_kegiatan = str(plan.get("kegiatan") or "")
+        self.edit_jenis = str(plan.get("jenis") or "Preventif")
+        self.edit_pic = str(plan.get("pic") or "")
+        raw_tgl = str(plan.get("jadwal_berikutnya") or "").strip()
+        self.edit_jadwal = raw_tgl[:10] if len(raw_tgl) >= 10 else raw_tgl
+        raw_freq = str(plan.get("frekuensi") or "Bulanan")
+        if "3 bulan" in raw_freq.lower() or "triwulan" in raw_freq.lower():
+            self.edit_siklus = "Triwulan"
+        elif "tahun" in raw_freq.lower():
+            self.edit_siklus = "Tahunan"
+        elif "minggu" in raw_freq.lower():
+            self.edit_siklus = "Mingguan"
+        elif "sekali" in raw_freq.lower():
+            self.edit_siklus = "Sekali"
+        else:
+            self.edit_siklus = "Bulanan"
+        self.edit_error = ""
+        self.is_edit_open = True
+
+    @rx.event
+    def open_edit_selected_plan(self) -> None:
+        self.open_edit_plan(self.selected_plan)
+
+    @rx.event
+    def close_edit_plan(self) -> None:
+        self.is_edit_open = False
+        self.edit_error = ""
+
+    @rx.event
+    def set_edit_kegiatan(self, val: str) -> None:
+        self.edit_kegiatan = val
+
+    @rx.event
+    def set_edit_jenis(self, val: str) -> None:
+        self.edit_jenis = val
+
+    @rx.event
+    def set_edit_pic(self, val: str) -> None:
+        self.edit_pic = val
+
+    @rx.event
+    def set_edit_jadwal(self, val: str) -> None:
+        self.edit_jadwal = val
+
+    @rx.event
+    def set_edit_siklus(self, val: str) -> None:
+        self.edit_siklus = val
+
+    @rx.event
+    async def submit_edit_plan(self) -> Any:
+        if not self.edit_plan_id:
+            return None
+        if not self.edit_kegiatan.strip():
+            self.edit_error = "Kegiatan wajib diisi."
+            return None
+        payload: dict[str, Any] = {
+            "judul": self.edit_kegiatan.strip(),
+            "kegiatan": self.edit_kegiatan.strip(),
+            "deskripsi": self.edit_kegiatan.strip(),
+            "jenis_maintenance": self.edit_jenis or "Preventif",
+            "teknisi": self.edit_pic.strip() or "Ridho",
+            "siklus": self.edit_siklus or "Bulanan",
+            "is_recurring": (self.edit_siklus or "Bulanan") != "Sekali",
+        }
+        if self.edit_jadwal.strip():
+            payload["tanggal_jadwal"] = self.edit_jadwal.strip()
+        try:
+            await api_client.update_maintenance_plan(self.edit_plan_id, payload)
+        except Exception as exc:
+            self.edit_error = str(exc) or "Gagal memperbarui jadwal maintenance."
+            return None
+        self.is_edit_open = False
+        self.edit_error = ""
+        await self._fetch_current_tab()
+        return rx.toast.success(
+            "Jadwal maintenance berhasil diperbarui.",
+            position="top-right",
+        )
+
+    @rx.event
+    def confirm_delete_plan(self, plan: dict[str, Any]) -> None:
+        if not plan:
+            return
+        self.delete_plan_id = str(plan.get("id") or "")
+        self.delete_plan_label = (
+            f"{plan.get('objek_teks', '')} — {plan.get('kegiatan', '')}"
+        ).strip(" —")
+        self.delete_error = ""
+        self.is_delete_open = True
+
+    @rx.event
+    def confirm_delete_selected_plan(self) -> None:
+        self.confirm_delete_plan(self.selected_plan)
+
+    @rx.event
+    def cancel_delete_plan(self) -> None:
+        self.is_delete_open = False
+        self.delete_plan_id = ""
+        self.delete_plan_label = ""
+        self.delete_error = ""
+
+    @rx.event
+    async def execute_delete_plan(self) -> Any:
+        if not self.delete_plan_id:
+            return None
+        try:
+            await api_client.delete_maintenance_plan(self.delete_plan_id)
+        except Exception as exc:
+            self.delete_error = str(exc) or "Gagal menghapus jadwal maintenance."
+            return rx.toast.error(self.delete_error, position="top-right")
+        if str(self.selected_plan.get("id") or "") == self.delete_plan_id:
+            self.is_detail_open = False
+            self.selected_plan = {}
+        self.is_delete_open = False
+        self.delete_plan_id = ""
+        self.delete_plan_label = ""
+        self.delete_error = ""
+        await self._fetch_current_tab()
+        return rx.toast.success(
+            "Jadwal maintenance berhasil dihapus.",
+            position="top-right",
+        )

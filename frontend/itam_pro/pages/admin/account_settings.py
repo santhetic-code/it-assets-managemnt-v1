@@ -4,6 +4,7 @@ from typing import Any
 
 import reflex as rx
 
+from itam_pro.components.feedback import confirm_delete_dialog
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables import ColumnDef, reusable_data_table
 from itam_pro.components.ui import (
@@ -770,6 +771,105 @@ def _add_user_modal() -> rx.Component:
     )
 
 
+def _edit_user_modal() -> rx.Component:
+    return rx.cond(
+        AccountState.is_edit_user_modal_open,
+        rx.box(
+            rx.box(
+                on_click=AccountState.close_edit_user_modal,
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "inset": "0",
+                        "background_color": Color.SCRIM,
+                        "z_index": "80",
+                    }
+                ),
+            ),
+            rx.box(
+                rx.vstack(
+                    rx.heading(
+                        f"Ubah Pengguna · {AccountState.edit_user_username}",
+                        font_size=FontSize.SUBTITLE,
+                        font_weight=FontWeight.EXTRABOLD,
+                        color=Color.TEXT,
+                    ),
+                    rx.cond(
+                        AccountState.edit_user_error != "",
+                        rx.text(
+                            AccountState.edit_user_error,
+                            color=Color.DANGER_FG,
+                            font_size=FontSize.SM,
+                        ),
+                    ),
+                    rx.text(
+                        "Nama Lengkap *",
+                        font_size=FontSize.SM,
+                        font_weight=FontWeight.SEMIBOLD,
+                    ),
+                    rx.el.input(
+                        value=AccountState.edit_user_fullname,
+                        on_change=AccountState.set_edit_user_fullname,
+                        style=_input_style(),
+                    ),
+                    rx.text(
+                        "Peran Sistem",
+                        font_size=FontSize.SM,
+                        font_weight=FontWeight.SEMIBOLD,
+                    ),
+                    rx.el.select(
+                        rx.el.option("Administrator", value="Administrator"),
+                        rx.el.option("Member", value="Member"),
+                        rx.el.option("Viewer", value="Viewer"),
+                        value=AccountState.edit_user_role,
+                        on_change=AccountState.set_edit_user_role,
+                        style=_input_style(),
+                    ),
+                    rx.hstack(
+                        secondary_button(
+                            "Reset Password",
+                            on_click=AccountState.admin_reset_password(
+                                AccountState.edit_user_username
+                            ),
+                        ),
+                        rx.spacer(),
+                        secondary_button("Batal", on_click=AccountState.close_edit_user_modal),
+                        action_primary_button(
+                            "Simpan", on_click=AccountState.submit_edit_user
+                        ),
+                        width="100%",
+                        align="center",
+                        spacing="2",
+                        padding_top="6px",
+                    ),
+                    spacing="2",
+                    align="start",
+                    width="100%",
+                ),
+                role="dialog",
+                aria_modal="true",
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "top": "50%",
+                        "left": "50%",
+                        "transform": "translate(-50%, -50%)",
+                        "width": "92%",
+                        "max_width": "460px",
+                        "background_color": Color.SURFACE,
+                        "border": f"1px solid {Color.BORDER}",
+                        "border_radius": Radius.CARD,
+                        "box_shadow": Shadow.POPOVER,
+                        "padding": Space.S6,
+                        "z_index": "90",
+                    }
+                ),
+            ),
+        ),
+        rx.fragment(),
+    )
+
+
 def _manajemen_pengguna_tab() -> rx.Component:
     return rx.vstack(
         rx.cond(
@@ -876,8 +976,10 @@ def _manajemen_pengguna_tab() -> rx.Component:
                 columns=USER_COLUMNS,
                 rows=AccountState.users_list,
                 id_key="username",
+                on_edit_row=AccountState.open_edit_user_modal,
                 on_duplicate_row=AccountState.toggle_user_status,
                 duplicate_action_label="Aktifkan / Nonaktifkan",
+                on_delete_row=AccountState.confirm_delete_user,
                 show_action_header=True,
             ),
             width="100%",
@@ -892,6 +994,18 @@ def _manajemen_pengguna_tab() -> rx.Component:
             ),
         ),
         _add_user_modal(),
+        _edit_user_modal(),
+        confirm_delete_dialog(
+            is_open=AccountState.is_delete_user_dialog_open,
+            title="Hapus Pengguna",
+            description=(
+                "Apakah Anda yakin ingin menghapus akun "
+                f"'{AccountState.delete_user_target}'?"
+            ),
+            error_message=AccountState.delete_user_error,
+            on_confirm=AccountState.execute_delete_user,
+            on_cancel=AccountState.cancel_delete_user,
+        ),
         spacing="4",
         width="100%",
     )

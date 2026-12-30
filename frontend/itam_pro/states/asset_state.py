@@ -5,6 +5,7 @@ berdasarkan konfigurasi di `services/category_config.py`.
 Dioptimalkan dengan @rx.var(cache=True) & O(1) short-circuit lookup.
 """
 
+import asyncio
 import json
 import math
 from datetime import date
@@ -1280,11 +1281,6 @@ class AssetState(rx.State):
             if self.active_tab not in ("Digunakan", "Tidak Digunakan"):
                 self.active_tab = "Digunakan"
         elif new_slug == "lainnya":
-            tables = await api_client.get_custom_tables()
-            self.custom_tables = tables
-            valid_ids = {str(t.get("id", "")) for t in tables}
-            if self.active_custom_table_id not in valid_ids:
-                self.active_custom_table_id = str(tables[0]["id"]) if tables else ""
             self.active_tab = self.active_custom_table_id
         else:
             self.active_tab = ""
@@ -1379,15 +1375,37 @@ class AssetState(rx.State):
                 if self.active_custom_table_id not in valid_ids:
                     self.active_custom_table_id = str(tables[0]["id"]) if tables else ""
                     self.active_tab = self.active_custom_table_id
+                filters = self._build_active_filters()
+                res, comp_ids = await asyncio.gather(
+                    api_client.get_assets(
+                        filters=filters,
+                        page=self.page,
+                        page_size=self.page_size,
+                    ),
+                    api_client.get_computer_ids(),
+                )
             elif not self.current_slug:
-                self.custom_tables = await api_client.get_custom_tables()
-
-            filters = self._build_active_filters()
-            res = await api_client.get_assets(
-                filters=filters,
-                page=self.page,
-                page_size=self.page_size,
-            )
+                filters = self._build_active_filters()
+                tables, res, comp_ids = await asyncio.gather(
+                    api_client.get_custom_tables(),
+                    api_client.get_assets(
+                        filters=filters,
+                        page=self.page,
+                        page_size=self.page_size,
+                    ),
+                    api_client.get_computer_ids(),
+                )
+                self.custom_tables = tables
+            else:
+                filters = self._build_active_filters()
+                res, comp_ids = await asyncio.gather(
+                    api_client.get_assets(
+                        filters=filters,
+                        page=self.page,
+                        page_size=self.page_size,
+                    ),
+                    api_client.get_computer_ids(),
+                )
             self.items = res.get("items", [])
             self.total = int(res.get("total", 0))
             self.tab_counts = res.get("tab_counts", {})
@@ -1407,7 +1425,7 @@ class AssetState(rx.State):
                 }
             elif not self.current_slug:
                 self.category_kpi = dict(_EMPTY_CATEGORY_KPI)
-            self.computer_id_options = await api_client.get_computer_ids()
+            self.computer_id_options = comp_ids
             if "category_counts" in res and isinstance(res["category_counts"], dict):
                 try:
                     sidebar_st = await self.get_state(SidebarCountsState)

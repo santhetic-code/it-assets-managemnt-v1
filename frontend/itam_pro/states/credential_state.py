@@ -20,7 +20,6 @@ from itam_pro.services.credential_config import (
 )
 from itam_pro.services.mock.audit_mock import MOCK_AUDIT_LOGS, record_audit_event
 from itam_pro.services.mock.credential_mock import (
-    create_mock_credential,
     get_filtered_credentials,
 )
 from itam_pro.services.mock.ip_mock import MOCK_IP_ENTRIES
@@ -98,6 +97,7 @@ class CredentialState(rx.State):
     # Form Tambah / Ubah Dinamis dari Schema (A & F - Artboard 8 Kiri)
     form_modal_open: bool = False
     form_mode: str = "add"
+    form_edit_id: str = ""
     form_type_code: str = "website"
     form_values: dict[str, str] = {}
     form_open_groups: list[str] = ["Umum", "WordPress", "Masa berlaku"]
@@ -108,6 +108,12 @@ class CredentialState(rx.State):
     form_peer_access: bool = True
     form_linked_pc_id: str = ""
     form_error: str = ""
+
+    # Dialog Konfirmasi Hapus Kredensial
+    delete_dialog_open: bool = False
+    delete_target_id: str = ""
+    delete_target_label: str = ""
+    delete_error: str = ""
 
     # Modal Aturan Akses 2 Lapis (D - Artboard 8 Kanan)
     rules_modal_open: bool = False
@@ -620,12 +626,19 @@ class CredentialState(rx.State):
         self.reauth_error = ""
 
     @rx.event
-    def confirm_reauth_and_proceed(self):
+    async def confirm_reauth_and_proceed(self):
         pwd = self.reauth_password_input.strip()
-        if not pwd or pwd not in ("password123", "admin123", "Admin123!"):
-            if len(pwd) < 4:
+        if not pwd:
+            self.reauth_error = "Password akun wajib diisi."
+            return None
+        try:
+            ok = await api_client.verify_credential_reauth(pwd)
+            if not ok:
                 self.reauth_error = "Password akun tidak sesuai."
                 return None
+        except Exception as exc:
+            self.reauth_error = str(exc) or "Password akun tidak sesuai."
+            return None
         self.reauth_valid_until = time.time() + 300.0  # Berlaku 5 menit
         self.reauth_modal_open = False
         self.reauth_password_input = ""
@@ -638,6 +651,7 @@ class CredentialState(rx.State):
     @rx.event
     def open_add_modal(self):
         self.form_mode = "add"
+        self.form_edit_id = ""
         self.form_type_code = (
             self.active_type_code if self.active_type_code not in ("all", "Semua") else "website"
         )
@@ -651,6 +665,113 @@ class CredentialState(rx.State):
         self.form_show_password = False
         self.form_error = ""
         self.form_modal_open = True
+
+    @rx.event
+    def open_edit_modal(self, item: dict[str, Any]):
+        """Buka modal ubah kredensial dengan nilai yang sudah ada."""
+        if not item:
+            return
+        self.is_detail_open = False
+        self.form_mode = "edit"
+        self.form_edit_id = str(
+            item.get("kode_kredensial") or item.get("id") or ""
+        ).strip()
+        raw_tc = str(
+            item.get("type_code")
+            or (item.get("data_publik") or {}).get("type_code")
+            or ""
+        ).strip()
+        valid_codes = {t["kode"] for t in CREDENTIAL_TYPES_SCHEMA}
+        self.form_type_code = raw_tc if raw_tc in valid_codes else "website"
+
+        vals: dict[str, str] = {}
+        pub = item.get("data_publik")
+        if isinstance(pub, dict):
+            for k, v in pub.items():
+                if v is not None and k != "type_code":
+                    vals[str(k)] = str(v)
+
+        nama_val = str(
+            item.get("nama_layanan") or item.get("induk") or item.get("nama") or ""
+        ).strip()
+        target_val = str(item.get("target") or "").strip()
+        user_val = str(item.get("username") or "").strip()
+        if nama_val:
+            vals.setdefault("nama_website", nama_val)
+            vals.setdefault("nama", nama_val)
+            vals.setdefault("pengguna", nama_val)
+        if target_val and target_val != "—":
+            vals.setdefault("wp_link", target_val)
+            vals.setdefault("ip_address", target_val)
+            vals.setdefault("server_name", target_val)
+            if "@" in target_val:
+                vals.setdefault("email", target_val)
+        if user_val and user_val != "—":
+            vals.setdefault("username", user_val)
+            vals.setdefault("wp_username", user_val)
+            vals.setdefault("user_id", user_val)
+            vals.setdefault("ssid_username", user_val)
+
+        self.form_values = vals
+        self.form_open_groups = ["Umum", "WordPress", "Masa berlaku"]
+        self.form_divisi = str(item.get("divisi") or "IT")
+        self.form_show_password = False
+        self.form_error = ""
+        self.form_modal_open = True
+
+    @rx.event
+    def open_edit_selected(self):
+        self.open_edit_modal(self.selected_crd)
+
+    @rx.event
+    def confirm_delete_credential(self, item: dict[str, Any]):
+        if not item:
+            return
+        self.delete_target_id = str(
+            item.get("kode_kredensial") or item.get("id") or ""
+        ).strip()
+        self.delete_target_label = str(
+            item.get("induk") or item.get("nama_layanan") or self.delete_target_id
+        )
+        self.delete_error = ""
+        self.delete_dialog_open = True
+
+    @rx.event
+    def confirm_delete_selected(self):
+        self.confirm_delete_credential(self.selected_crd)
+
+    @rx.event
+    def cancel_delete_credential(self):
+        self.delete_dialog_open = False
+        self.delete_target_id = ""
+        self.delete_target_label = ""
+        self.delete_error = ""
+
+    @rx.event
+    async def execute_delete_credential(self):
+        if not self.delete_target_id:
+            return None
+        try:
+            await api_client.delete_credential(self.delete_target_id)
+        except Exception as exc:
+            self.delete_error = str(exc) or "Gagal menghapus kredensial."
+            return rx.toast.error(self.delete_error, position="top-right")
+
+        deleted_lbl = self.delete_target_label or self.delete_target_id
+        if str(self.selected_crd.get("id", "")) == self.delete_target_id or (
+            str(self.selected_crd.get("kode_kredensial", "")) == self.delete_target_id
+        ):
+            self.is_detail_open = False
+            self.selected_crd = {}
+        self.delete_dialog_open = False
+        self.delete_target_id = ""
+        self.delete_target_label = ""
+        self.delete_error = ""
+        await self.fetch_data()
+        return rx.toast.success(
+            f"Kredensial '{deleted_lbl}' berhasil dihapus.",
+            position="top-right",
+        )
 
     @rx.event
     def close_form_modal(self):
@@ -733,11 +854,16 @@ class CredentialState(rx.State):
     @rx.event
     async def save_credential_form(self):
         """F: Validasi sesuai schema JSON & simpan kredensial terenkripsi."""
+        self.form_error = ""
         t_obj = next(
             (t for t in CREDENTIAL_TYPES_SCHEMA if t["kode"] == self.form_type_code),
             CREDENTIAL_TYPES_SCHEMA[0],
         )
+        is_edit = self.form_mode == "edit" and bool(self.form_edit_id)
         for f in t_obj.get("schema", []):
+            is_pwd_field = "password" in str(f["key"]).lower() or f.get("rahasia")
+            if is_edit and is_pwd_field:
+                continue
             if f.get("wajib") and not self.form_values.get(f["key"], "").strip():
                 self.form_error = f"Kolom '{f['label']}' wajib diisi."
                 return None
@@ -773,7 +899,7 @@ class CredentialState(rx.State):
             self.form_values.get("password")
             or self.form_values.get("wp_password")
             or self.form_values.get("cloud_password")
-            or "Pass2026!"
+            or ""
         ).strip()
 
         min_r = (
@@ -781,9 +907,11 @@ class CredentialState(rx.State):
             if "40" in self.form_min_rank_label
             else (20 if "20" in self.form_min_rank_label else 0)
         )
-        payload = {
+        payload: dict[str, Any] = {
             "type_code": self.form_type_code,
+            "jenis_key": self.form_type_code,
             "nama": nama_val,
+            "nama_layanan": nama_val,
             "divisi": self.form_divisi,
             "subject_rank": self.form_subject_rank,
             "min_view_rank": min_r,
@@ -791,16 +919,35 @@ class CredentialState(rx.State):
             "linked_asset_id": self.form_values.get("linked_asset_id", ""),
             "target": target_val,
             "username": user_val,
-            "secret": sec_val,
             "data_publik": {k: v for k, v in self.form_values.items() if "password" not in k},
             "expired_domain": self.form_values.get("expired_domain", ""),
             "expired_hosting": self.form_values.get("expired_hosting", ""),
         }
-        create_mock_credential(payload, actor=self.effective_role)
+        if sec_val:
+            payload["password"] = sec_val
+            payload["secret"] = sec_val
+        elif not is_edit:
+            payload["password"] = "Pass2026!"
+            payload["secret"] = "Pass2026!"
+
+        try:
+            if is_edit:
+                await api_client.update_credential(self.form_edit_id, payload)
+            else:
+                await api_client.create_credential(payload, actor=self.effective_role)
+        except Exception as exc:
+            self.form_error = str(exc) or "Gagal menyimpan kredensial."
+            return None
+
         self.form_modal_open = False
+        self.form_edit_id = ""
         await self.fetch_data()
         return rx.toast.success(
-            f"Kredensial '{nama_val}' berhasil disimpan.",
+            (
+                f"Kredensial '{nama_val}' berhasil diperbarui."
+                if is_edit
+                else f"Kredensial '{nama_val}' berhasil disimpan."
+            ),
             position="top-right",
         )
 

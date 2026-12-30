@@ -8,6 +8,7 @@ from typing import Any
 
 import reflex as rx
 
+from itam_pro.components.feedback import confirm_delete_dialog
 from itam_pro.components.layout.base_layout import base_layout
 from itam_pro.components.tables.data_table import reusable_data_table
 from itam_pro.components.ui import (
@@ -283,27 +284,82 @@ def _schedule_row_item(plan: Any, is_overdue_row: bool = False) -> rx.Component:
             )
         ),
         rx.table.cell(
-            rx.el.button(
-                "Selesai",
-                type="button",
-                on_click=MaintenanceState.open_tandai_selesai(plan),
-                style=rx.Style(
-                    {
-                        "padding": "7px 16px",
-                        "border_radius": Radius.CONTROL,
-                        "font_family": FONT_FAMILY,
-                        "font_size": FontSize.XS,
-                        "font_weight": FontWeight.BOLD,
-                        "background": (
-                            Color.GRADIENT_PRIMARY if is_overdue_row else Color.SURFACE
-                        ),
-                        "color": Color.WHITE if is_overdue_row else Color.TEXT,
-                        "border": "none" if is_overdue_row else f"1px solid {Color.BORDER}",
-                        "box_shadow": Shadow.PRIMARY_BTN if is_overdue_row else Shadow.NONE,
-                        "cursor": "pointer",
-                        "white_space": "nowrap",
-                    }
+            rx.hstack(
+                rx.el.button(
+                    "Selesai",
+                    type="button",
+                    on_click=MaintenanceState.open_tandai_selesai(plan),
+                    style=rx.Style(
+                        {
+                            "padding": "7px 14px",
+                            "border_radius": Radius.CONTROL,
+                            "font_family": FONT_FAMILY,
+                            "font_size": FontSize.XS,
+                            "font_weight": FontWeight.BOLD,
+                            "background": (
+                                Color.GRADIENT_PRIMARY if is_overdue_row else Color.SURFACE
+                            ),
+                            "color": Color.WHITE if is_overdue_row else Color.TEXT,
+                            "border": "none" if is_overdue_row else f"1px solid {Color.BORDER}",
+                            "box_shadow": Shadow.PRIMARY_BTN if is_overdue_row else Shadow.NONE,
+                            "cursor": "pointer",
+                            "white_space": "nowrap",
+                        }
+                    ),
                 ),
+                rx.el.button(
+                    rx.icon(tag="eye", size=14, color=Color.MUTED),
+                    type="button",
+                    title="Lihat Detail",
+                    on_click=MaintenanceState.open_plan_detail(plan),
+                    style=rx.Style(
+                        {
+                            "padding": "6px",
+                            "border_radius": Radius.CONTROL,
+                            "background": Color.SURFACE,
+                            "border": f"1px solid {Color.BORDER}",
+                            "cursor": "pointer",
+                            "display": "inline-flex",
+                            "align_items": "center",
+                        }
+                    ),
+                ),
+                rx.el.button(
+                    rx.icon(tag="pencil", size=14, color=Color.ACCENT),
+                    type="button",
+                    title="Ubah Jadwal",
+                    on_click=MaintenanceState.open_edit_plan(plan),
+                    style=rx.Style(
+                        {
+                            "padding": "6px",
+                            "border_radius": Radius.CONTROL,
+                            "background": Color.SURFACE,
+                            "border": f"1px solid {Color.BORDER}",
+                            "cursor": "pointer",
+                            "display": "inline-flex",
+                            "align_items": "center",
+                        }
+                    ),
+                ),
+                rx.el.button(
+                    rx.icon(tag="trash-2", size=14, color=Color.DANGER_FG),
+                    type="button",
+                    title="Hapus Jadwal",
+                    on_click=MaintenanceState.confirm_delete_plan(plan),
+                    style=rx.Style(
+                        {
+                            "padding": "6px",
+                            "border_radius": Radius.CONTROL,
+                            "background": Color.SURFACE,
+                            "border": f"1px solid {Color.BORDER}",
+                            "cursor": "pointer",
+                            "display": "inline-flex",
+                            "align_items": "center",
+                        }
+                    ),
+                ),
+                spacing="1",
+                align="center",
             )
         ),
     )
@@ -1765,6 +1821,298 @@ def _riwayat_tab() -> rx.Component:
     )
 
 
+def _detail_plan_dialog() -> rx.Component:
+    """Modal Detail Rencana Maintenance dengan tombol Ubah & Hapus."""
+    p = MaintenanceState.selected_plan
+    return rx.cond(
+        MaintenanceState.is_detail_open,
+        rx.box(
+            rx.box(
+                on_click=MaintenanceState.close_plan_detail,
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "inset": "0",
+                        "background_color": Color.SCRIM,
+                        "z_index": "80",
+                    }
+                ),
+            ),
+            rx.box(
+                rx.vstack(
+                    rx.hstack(
+                        rx.vstack(
+                            rx.heading(
+                                p.get("objek_teks", "Detail Maintenance"),
+                                font_size=FontSize.SUBTITLE,
+                                font_weight=FontWeight.EXTRABOLD,
+                                color=Color.TEXT,
+                            ),
+                            rx.text(
+                                p.get("sub_label", ""),
+                                font_size=FontSize.XS,
+                                color=Color.MUTED,
+                            ),
+                            spacing="1",
+                            align="start",
+                        ),
+                        rx.el.button(
+                            rx.icon(tag="x", size=18, color=Color.MUTED),
+                            type="button",
+                            on_click=MaintenanceState.close_plan_detail,
+                            style=rx.Style(
+                                {
+                                    "background": "transparent",
+                                    "border": "none",
+                                    "cursor": "pointer",
+                                }
+                            ),
+                        ),
+                        width="100%",
+                        justify="between",
+                        align="start",
+                    ),
+                    rx.divider(color=Color.BORDER),
+                    rx.vstack(
+                        rx.text(
+                            f"Kegiatan: {p.get('kegiatan', '—')}",
+                            font_size=FontSize.SM,
+                            color=Color.TEXT,
+                            font_weight=FontWeight.SEMIBOLD,
+                        ),
+                        rx.text(
+                            f"Jenis: {p.get('jenis', '—')} · "
+                            f"Frekuensi: {p.get('frekuensi', '—')}",
+                            font_size=FontSize.SM,
+                            color=Color.TEXT,
+                        ),
+                        rx.text(
+                            f"Jadwal Berikutnya: {p.get('jadwal_display', '—')} "
+                            f"({p.get('status', '—')})",
+                            font_size=FontSize.SM,
+                            color=Color.TEXT,
+                        ),
+                        rx.text(
+                            f"Pelaksana: {p.get('pelaksana_tipe', '—')} · "
+                            f"PIC: {p.get('pic', '—')}",
+                            font_size=FontSize.SM,
+                            color=Color.TEXT,
+                        ),
+                        rx.text(
+                            f"Terakhir Dilakukan: {p.get('terakhir_hasil_display', '—')}",
+                            font_size=FontSize.XS,
+                            color=Color.MUTED,
+                        ),
+                        spacing="2",
+                        align="start",
+                        width="100%",
+                    ),
+                    rx.hstack(
+                        secondary_button(
+                            "Hapus",
+                            on_click=MaintenanceState.confirm_delete_selected_plan,
+                        ),
+                        rx.spacer(),
+                        secondary_button(
+                            "Tutup",
+                            on_click=MaintenanceState.close_plan_detail,
+                        ),
+                        action_primary_button(
+                            "Ubah Jadwal",
+                            on_click=MaintenanceState.open_edit_selected_plan,
+                        ),
+                        width="100%",
+                        align="center",
+                        spacing="2",
+                        padding_top="6px",
+                    ),
+                    spacing="3",
+                    width="100%",
+                ),
+                role="dialog",
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "top": "50%",
+                        "left": "50%",
+                        "transform": "translate(-50%, -50%)",
+                        "width": "480px",
+                        "max_width": "94vw",
+                        "background_color": Color.SURFACE,
+                        "border": f"1px solid {Color.BORDER}",
+                        "border_radius": Radius.CARD,
+                        "box_shadow": Shadow.POPOVER,
+                        "padding": "22px 24px",
+                        "z_index": "90",
+                    }
+                ),
+            ),
+        ),
+        rx.fragment(),
+    )
+
+
+def _edit_plan_dialog() -> rx.Component:
+    """Modal Ubah Rencana Maintenance."""
+    return rx.cond(
+        MaintenanceState.is_edit_open,
+        rx.box(
+            rx.box(
+                on_click=MaintenanceState.close_edit_plan,
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "inset": "0",
+                        "background_color": Color.SCRIM,
+                        "z_index": "80",
+                    }
+                ),
+            ),
+            rx.box(
+                rx.vstack(
+                    rx.heading(
+                        "Ubah Jadwal Maintenance",
+                        font_size=FontSize.SUBTITLE,
+                        font_weight=FontWeight.EXTRABOLD,
+                        color=Color.TEXT,
+                    ),
+                    rx.cond(
+                        MaintenanceState.edit_error != "",
+                        rx.text(
+                            MaintenanceState.edit_error,
+                            font_size=FontSize.XS,
+                            font_weight=FontWeight.BOLD,
+                            color=Color.DANGER_FG,
+                        ),
+                    ),
+                    rx.text(
+                        "Kegiatan *",
+                        font_size=FontSize.XS,
+                        font_weight=FontWeight.BOLD,
+                    ),
+                    rx.el.input(
+                        type="text",
+                        value=MaintenanceState.edit_kegiatan,
+                        on_change=MaintenanceState.set_edit_kegiatan,
+                        style=_modal_input_style(),
+                    ),
+                    rx.grid(
+                        rx.vstack(
+                            rx.text(
+                                "Jenis",
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                            ),
+                            rx.el.select(
+                                rx.el.option("Preventif", value="Preventif"),
+                                rx.el.option("Rutin", value="Rutin"),
+                                rx.el.option("Inspeksi", value="Inspeksi"),
+                                rx.el.option("Pembersihan", value="Pembersihan"),
+                                rx.el.option("Perbaikan", value="Perbaikan"),
+                                rx.el.option("Korektif", value="Korektif"),
+                                value=MaintenanceState.edit_jenis,
+                                on_change=MaintenanceState.set_edit_jenis,
+                                style=_modal_input_style(),
+                            ),
+                            align="start",
+                            width="100%",
+                        ),
+                        rx.vstack(
+                            rx.text(
+                                "Siklus",
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                            ),
+                            rx.el.select(
+                                rx.el.option("Sekali", value="Sekali"),
+                                rx.el.option("Mingguan", value="Mingguan"),
+                                rx.el.option("Bulanan", value="Bulanan"),
+                                rx.el.option("Triwulan", value="Triwulan"),
+                                rx.el.option("Tahunan", value="Tahunan"),
+                                value=MaintenanceState.edit_siklus,
+                                on_change=MaintenanceState.set_edit_siklus,
+                                style=_modal_input_style(),
+                            ),
+                            align="start",
+                            width="100%",
+                        ),
+                        columns="2",
+                        spacing="3",
+                        width="100%",
+                    ),
+                    rx.grid(
+                        rx.vstack(
+                            rx.text(
+                                "Jadwal Berikutnya",
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                            ),
+                            rx.el.input(
+                                type="date",
+                                value=MaintenanceState.edit_jadwal,
+                                on_change=MaintenanceState.set_edit_jadwal,
+                                style=_modal_input_style(),
+                            ),
+                            align="start",
+                            width="100%",
+                        ),
+                        rx.vstack(
+                            rx.text(
+                                "PIC / Teknisi",
+                                font_size=FontSize.XS,
+                                font_weight=FontWeight.BOLD,
+                            ),
+                            rx.el.input(
+                                type="text",
+                                value=MaintenanceState.edit_pic,
+                                on_change=MaintenanceState.set_edit_pic,
+                                style=_modal_input_style(),
+                            ),
+                            align="start",
+                            width="100%",
+                        ),
+                        columns="2",
+                        spacing="3",
+                        width="100%",
+                    ),
+                    rx.hstack(
+                        secondary_button("Batal", on_click=MaintenanceState.close_edit_plan),
+                        action_primary_button(
+                            "Simpan Perubahan",
+                            on_click=MaintenanceState.submit_edit_plan,
+                        ),
+                        width="100%",
+                        justify="end",
+                        spacing="2",
+                        padding_top="6px",
+                    ),
+                    spacing="2",
+                    align="start",
+                    width="100%",
+                ),
+                role="dialog",
+                style=rx.Style(
+                    {
+                        "position": "fixed",
+                        "top": "50%",
+                        "left": "50%",
+                        "transform": "translate(-50%, -50%)",
+                        "width": "480px",
+                        "max_width": "94vw",
+                        "background_color": Color.SURFACE,
+                        "border": f"1px solid {Color.BORDER}",
+                        "border_radius": Radius.CARD,
+                        "box_shadow": Shadow.POPOVER,
+                        "padding": "22px 24px",
+                        "z_index": "90",
+                    }
+                ),
+            ),
+        ),
+        rx.fragment(),
+    )
+
+
 def maintenance_view_page() -> rx.Component:
     """Komponen Page Utama Modul Jadwal Maintenance (/operations/maintenance)."""
     return base_layout(
@@ -1792,6 +2140,19 @@ def maintenance_view_page() -> rx.Component:
             _tandai_selesai_dialog(),
             _buat_jadwal_massal_dialog(),
             _import_ac_csv_dialog(),
+            _detail_plan_dialog(),
+            _edit_plan_dialog(),
+            confirm_delete_dialog(
+                is_open=MaintenanceState.is_delete_open,
+                title="Hapus Jadwal Maintenance",
+                description=(
+                    "Apakah Anda yakin ingin menghapus jadwal "
+                    f"'{MaintenanceState.delete_plan_label}'?"
+                ),
+                error_message=MaintenanceState.delete_error,
+                on_confirm=MaintenanceState.execute_delete_plan,
+                on_cancel=MaintenanceState.cancel_delete_plan,
+            ),
             spacing="4",
             width="100%",
         ),

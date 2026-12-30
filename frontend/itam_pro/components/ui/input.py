@@ -21,6 +21,8 @@ def form_input_field(
     input_id: str | None = None,
     right_element: rx.Component | None = None,
     required: bool = False,
+    auto_complete: str | None = None,
+    spell_check: bool | None = None,
 ) -> rx.Component:
     """Field input standar dengan label di atas, ikon kiri, dan slot elemen kanan."""
     return rx.vstack(
@@ -47,6 +49,8 @@ def form_input_field(
                 value=value,
                 on_change=on_change,
                 required=required,
+                auto_complete=auto_complete,
+                spell_check=spell_check,
                 style=rx.Style(
                     {
                         "width": "100%",

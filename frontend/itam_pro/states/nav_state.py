@@ -32,12 +32,23 @@ class SidebarCountsState(rx.State):
 
     sidebar_counts: dict[str, int] = dict(DEFAULT_SIDEBAR_COUNTS)
 
+    @rx.var(cache=True)
+    def general_assets_total(self) -> int:
+        """Total unit kategori Aset Umum & Fasilitas."""
+        sc = self.sidebar_counts
+        return sum(
+            sc.get(slug, 0)
+            for slug in ("ac", "cctv", "kendaraan", "furnitur", "jaringan", "lainnya")
+        )
+
 
 class NavState(rx.State):
-    """State untuk drawer navigasi mobile dan deteksi path aktif."""
+    """State untuk drawer navigasi mobile, lipat menu aset, dan deteksi path aktif."""
 
     mobile_drawer_open: bool = False
     mobile_sidebar_open: bool = False
+    inventory_expanded: bool = False
+    general_assets_expanded: bool = False
     active_menu: str = "Dashboard"
     breadcrumb_group: str = "Overview"
     breadcrumb_page: str = "Dashboard"
@@ -70,6 +81,16 @@ class NavState(rx.State):
         if path == "/assets" and cat in valid_slugs:
             return f"/assets?category={cat}"
         return path
+
+    @rx.event
+    def toggle_inventory_menu(self) -> None:
+        """Tampilkan atau sembunyikan subkategori IT pada grup Inventory."""
+        self.inventory_expanded = not self.inventory_expanded
+
+    @rx.event
+    def toggle_general_assets_menu(self) -> None:
+        """Tampilkan atau sembunyikan subkategori pada grup Aset Umum & Fasilitas."""
+        self.general_assets_expanded = not self.general_assets_expanded
 
     @rx.event
     def toggle_mobile_drawer(self) -> None:
