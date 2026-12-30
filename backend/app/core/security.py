@@ -117,11 +117,6 @@ def decrypt_secret(cipher_secret: str) -> str:
         raise ValueError("Data kredensial gagal didekripsi dengan kunci aktif") from exc
 
 
-def mask_secret(value: str | None = None) -> str:
-    """Mengembalikan tampilan tersamar standar untuk respons non-reveal."""
-    return MASKED_SECRET_DISPLAY
-
-
 def _derive_aes256_key(version: int = CURRENT_KEY_VERSION) -> bytes:
     """Menurunkan kunci 32-byte (256-bit) untuk AES-256-GCM dari environment/settings (B)."""
     settings = get_settings()

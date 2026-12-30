@@ -10,8 +10,7 @@ from .pill_filter_bar import PillSelectConfig, pill_filter_bar, pill_select
 from .progress_bar import metric_progress_bar
 from .stat_card import stat_card
 from .status_badge import asset_condition_badge, asset_status_badge
-from .tab_bar import ViewToggleOption, tab_bar, view_toggle
-from .tabs import TabItemConfig, app_tabs
+from .tab_bar import TabItemConfig, ViewToggleOption, tab_bar, view_toggle
 
 __all__ = [
     "PillSelectConfig",
@@ -21,7 +20,6 @@ __all__ = [
     "app_badge",
     "app_card",
     "app_checkbox",
-    "app_tabs",
     "asset_condition_badge",
     "asset_status_badge",
     "connector_chip",

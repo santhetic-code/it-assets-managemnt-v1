@@ -50,7 +50,6 @@ COLS_KENDARAAN = build_table_columns_for_slug("kendaraan")
 COLS_FURNITUR_USED = build_table_columns_for_slug("furnitur", "Digunakan")
 COLS_FURNITUR_BKP = build_table_columns_for_slug("furnitur", "Tidak Digunakan")
 COLS_JARINGAN = build_table_columns_for_slug("jaringan")
-COLS_LAINNYA = build_table_columns_for_slug("lainnya")
 
 
 def _inventory_header() -> rx.Component:

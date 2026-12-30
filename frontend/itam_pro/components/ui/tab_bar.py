@@ -7,6 +7,12 @@ import reflex as rx
 from itam_pro.styles import FONT_FAMILY, Color, FontSize, FontWeight, Radius, Shadow, Space
 
 
+class TabItemConfig(TypedDict):
+    key: str
+    label: str
+    count: Any
+
+
 class ViewToggleOption(TypedDict, total=False):
     value: str
     label: str
@@ -191,4 +197,4 @@ def tab_bar(
     )
 
 
-__all__ = ["ViewToggleOption", "tab_bar", "view_toggle"]
+__all__ = ["TabItemConfig", "ViewToggleOption", "tab_bar", "view_toggle"]

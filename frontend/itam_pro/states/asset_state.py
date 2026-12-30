@@ -18,23 +18,17 @@ from itam_pro.services.category_config import (
     CATEGORY_CONFIGS,
     CUSTOM_COLUMN_TYPES,
     DEFAULT_HIDDEN_COLUMNS_BY_SLUG,
-    CategoryFieldDef,
     get_config_by_slug,
     get_config_for_category_name,
 )
 from itam_pro.services.mock.master_data import (
-    MASTER_JENIS_PC,
     MASTER_KATEGORI,
-    MASTER_KEPEMILIKAN,
-    MASTER_KONDISI,
-    MASTER_KONEKTIVITAS_MONITOR,
     MASTER_LOKASI,
     MASTER_MERK_MONITOR,
     MASTER_RESOLUSI_MONITOR,
     MASTER_STATUS,
     MASTER_STATUS_CCTV,
     MASTER_STATUS_TABBED,
-    MASTER_UKURAN_MONITOR,
 )
 from itam_pro.services.mock.seed import (
     _extract_ups_merk_from_name,
@@ -739,40 +733,6 @@ class AssetState(rx.State):
             self.is_deleting_table = False
 
     @rx.event
-    def set_form_custom_table_name(self, val: str) -> None:
-        self.form_custom_table_name = val
-
-    @rx.event
-    def add_custom_field_row(self) -> None:
-        self.form_custom_fields = [
-            *self.form_custom_fields,
-            {"label": "", "value": ""},
-        ]
-
-    @rx.event
-    def remove_custom_field_row(self, idx: int) -> None:
-        if len(self.form_custom_fields) <= 1:
-            self.form_custom_fields = [{"label": "", "value": ""}]
-            return
-        self.form_custom_fields = [
-            row for i, row in enumerate(self.form_custom_fields) if i != idx
-        ]
-
-    @rx.event
-    def set_custom_field_label(self, idx: int, val: str) -> None:
-        rows = [dict(r) for r in self.form_custom_fields]
-        if 0 <= idx < len(rows):
-            rows[idx]["label"] = val
-            self.form_custom_fields = rows
-
-    @rx.event
-    def set_custom_field_value(self, idx: int, val: str) -> None:
-        rows = [dict(r) for r in self.form_custom_fields]
-        if 0 <= idx < len(rows):
-            rows[idx]["value"] = val
-            self.form_custom_fields = rows
-
-    @rx.event
     def toggle_form_multiselect(self, key: str, val: str) -> None:
         """Toggle nilai untuk input bertipe multiselect pada form dinamis."""
         current = self.form_attributes.get(key, [])
@@ -964,36 +924,11 @@ class AssetState(rx.State):
         cfg = get_config_by_slug(self.current_slug)
         return cfg["name"] if cfg else "Semua Aset"
 
-    @rx.var(cache=True)
-    def has_tabs(self) -> bool:
-        cfg = get_config_by_slug(self.current_slug)
-        return bool(cfg and cfg.get("tab_field"))
-
-    @rx.var(cache=True)
-    def current_tabs(self) -> list[dict[str, Any]]:
-        cfg = get_config_by_slug(self.current_slug)
-        if not cfg or not cfg.get("tab_field"):
-            return []
-        result: list[dict[str, Any]] = []
-        for opt in cfg.get("tab_options", []):
-            result.append(
-                {
-                    "key": opt,
-                    "label": opt,
-                    "count": self.tab_counts.get(opt, 0),
-                }
-            )
-        return result
-
     # --- COMPUTED VARS: MASTER OPTIONS ---
 
     @rx.var(cache=True)
     def master_kategori_options(self) -> list[str]:
         return list(MASTER_KATEGORI)
-
-    @rx.var(cache=True)
-    def master_kepemilikan_options(self) -> list[str]:
-        return list(MASTER_KEPEMILIKAN)
 
     @rx.var(cache=True)
     def master_lokasi_options(self) -> list[str]:
@@ -1032,14 +967,6 @@ class AssetState(rx.State):
         return opts
 
     @rx.var(cache=True)
-    def master_kondisi_options(self) -> list[str]:
-        return list(MASTER_KONDISI)
-
-    @rx.var(cache=True)
-    def master_status_options(self) -> list[str]:
-        return list(MASTER_STATUS)
-
-    @rx.var(cache=True)
     def filter_status_options(self) -> list[str]:
         """Opsi filter status kontekstual per menu sesuai Keputusan 8 dan Tugas 3."""
         if self.current_slug == "cctv":
@@ -1076,39 +1003,6 @@ class AssetState(rx.State):
             opts = api_client.get_computer_ids_sync()
         selected = set(self.form_ups_selected_pcs)
         return [c for c in opts if c not in selected]
-
-    @rx.var(cache=True)
-    def master_jenis_pc_options(self) -> list[str]:
-        return list(MASTER_JENIS_PC)
-
-    @rx.var(cache=True)
-    def master_merk_options(self) -> list[str]:
-        return self.custom_merk_options
-
-    @rx.var(cache=True)
-    def master_ukuran_options(self) -> list[str]:
-        return list(MASTER_UKURAN_MONITOR)
-
-    @rx.var(cache=True)
-    def master_resolusi_options(self) -> list[str]:
-        return self.custom_resolusi_options
-
-    @rx.var(cache=True)
-    def master_konektivitas_options(self) -> list[str]:
-        return list(MASTER_KONEKTIVITAS_MONITOR)
-
-    @rx.var(cache=True)
-    def os_filter_options(self) -> list[str]:
-        return [
-            "Windows 11 Pro",
-            "Windows 10 Pro",
-            "Proxmox VE 8.2",
-            "Ubuntu Server 24.04 LTS",
-        ]
-
-    @rx.var(cache=True)
-    def ram_filter_options(self) -> list[str]:
-        return ["8 GB DDR4", "16 GB DDR4", "32 GB DDR4", "64 GB ECC DDR4"]
 
     # --- COMPUTED VARS: FILTER ATTRIBUT & TABEL ---
 
@@ -1343,21 +1237,6 @@ class AssetState(rx.State):
     # --- COMPUTED VARS: DYNAMIC FORM ---
 
     @rx.var(cache=True)
-    def form_active_category_slug(self) -> str:
-        cfg = get_config_for_category_name(self.form_kategori)
-        return cfg["slug"] if cfg else ""
-
-    @rx.var(cache=True)
-    def form_has_spec_section(self) -> bool:
-        cfg = get_config_for_category_name(self.form_kategori)
-        return bool(cfg and len(cfg["fields"]) > 0)
-
-    @rx.var(cache=True)
-    def form_spec_fields(self) -> list[CategoryFieldDef]:
-        cfg = get_config_for_category_name(self.form_kategori)
-        return cfg["fields"] if cfg else []
-
-    @rx.var(cache=True)
     def form_is_digunakan(self) -> bool:
         return self.form_status == "Digunakan"
 
@@ -1453,22 +1332,6 @@ class AssetState(rx.State):
             self.status_filter = ""
             self.warranty_filter = ""
             self.no_purchase_filter = 0
-        await self.fetch_assets()
-
-    @rx.event
-    async def select_category_group(self, group_key: str) -> None:
-        """Klik kelompok kategori utama pada baris kategori (Artboard 10)."""
-        self.active_group = group_key
-        self.current_slug = ""
-        self.kategori_filter = ""
-        self.page = 1
-        await self.fetch_assets()
-
-    @rx.event
-    async def select_subcategory(self, sub_slug: str) -> None:
-        """Klik pill subkategori (misal Semua Perangkat IT, PC & Laptop, Server, Monitor, UPS)."""
-        self.current_slug = sub_slug
-        self.page = 1
         await self.fetch_assets()
 
     @rx.event

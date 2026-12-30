@@ -6,10 +6,14 @@ Mengatur slug, prefix ID, field atribut khusus, kolom tabel, tab, dan menu sideb
 from typing import Literal, NotRequired, Required, TypedDict
 
 from itam_pro.components.tables.data_table import ColumnDef
-from itam_pro.components.tables.filter_bar import ColumnToggleOption
 from itam_pro.services.mock.master_data import (
     MASTER_MERK_MONITOR,
 )
+
+
+class ColumnToggleOption(TypedDict):
+    key: str
+    label: str
 
 FieldType = Literal["text", "number", "select", "multiselect", "date"]
 

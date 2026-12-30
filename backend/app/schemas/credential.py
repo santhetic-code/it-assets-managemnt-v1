@@ -793,15 +793,6 @@ def _normalize_location(val: str) -> str:
     return cleaned
 
 
-def _map_to_frontend_jenis(jenis_kredensial: str) -> tuple[str, str]:
-    low = (jenis_kredensial or "").lower()
-    if low in ("aplikasi", "domain / dns", "cloud / vps"):
-        return "website", "Website & Aplikasi"
-    if low in ("email", "lainnya"):
-        return "akun", "Akun Online"
-    return "perangkat", "Perangkat"
-
-
 class CredentialCreate(BaseModel):
     """Payload penambahan kredensial baru."""
 
@@ -1136,8 +1127,8 @@ class CredentialPublic(BaseModel):
             peran=row.level_akses,
             allowed_roles=row.allowed_roles,
             can_reveal=can_rev,
-            can_edit=bool(can_edit_override) if can_edit_override is not None else can_rev,
-            can_delete=bool(can_delete_override)
+            can_edit=can_edit_override if can_edit_override is not None else can_rev,
+            can_delete=can_delete_override
             if can_delete_override is not None
             else (viewer_role == UserRole.ADMINISTRATOR.value),
             is_admin_only=adm_only,
